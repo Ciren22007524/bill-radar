@@ -1,9 +1,10 @@
 import { createServer } from 'node:http'
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs'
 import { resolve, extname } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { ledger, localDate, putMessage } from './ledger.js'
+import { categories, ledger, localDate, putMessage, transactionKinds, zones } from './ledger.js'
+import { InputError, billCalendar, createBackup, exportCsv, mergeBackup, paymentStatuses, recurringSuggestions, recurringView, requireInput, subscriptionInput, transactionInput } from './finance.js'
 import { demoSources, seedDemo } from './demo.js'
 import { getProfile, syncSource, token } from './gmail.js'
 
@@ -15,7 +16,7 @@ if (real) {
   if (Object.values(config).some(value => !value) || new URL(config.origin).origin !== config.origin) throw new Error('Set Google OAuth, owner and canonical app origin in the deployment environment.')
   if (!config.origin.startsWith('https://') && !/^http:\/\/localhost(?::\d+)?$/.test(config.origin)) throw new Error('Gmail mode requires an HTTPS origin.')
   configured = JSON.parse(readFileSync(env.BILL_RADAR_SOURCES || './sources.json','utf8'))
-  if (!Array.isArray(configured) || configured.length !== 2 || !['bank','wallet'].every(type => configured.filter(source => source.type === type).length === 1) || new Set(configured.map(source => source.id)).size !== 2 || configured.some(source => !/^[a-z0-9_-]+$/i.test(source.id) || !source.name || !source.senders?.length || !source.subjects?.length || source.senders.some(sender => !/^[^\s{}"]+@[^\s{}"]+\.[^\s{}"]+$/.test(sender)))) throw new Error('Configure one bank and one wallet with unique source IDs, sender allowlists, and subject phrases.')
+  if (!Array.isArray(configured) || configured.length !== 2 || !['bank','wallet'].every(type => configured.filter(source => source.type === type).length === 1) || new Set(configured.map(source => source.id)).size !== 2 || configured.some(source => !/^[a-z0-9_-]+$/i.test(source.id) || source.id === 'manual' || !source.name || !source.senders?.length || !source.subjects?.length || source.senders.some(sender => !/^[^\s{}"]+@[^\s{}"]+\.[^\s{}"]+$/.test(sender)))) throw new Error('Configure one bank and one wallet with unique source IDs, sender allowlists, and subject phrases.')
   configured.forEach(source => { source.senders = source.senders.map(sender => sender.toLowerCase()) })
 }
 const adapters = new Map()
@@ -35,11 +36,11 @@ try { state = JSON.parse(readFileSync(filename,'utf8')) }
 catch (error) { if (error.code !== 'ENOENT') throw error }
 state ||= { messages:{}, decisions:{}, classifications:{}, statementDecisions:{}, sources:[] }
 state.sources = configured.map(source => ({ ...state.sources.find(item => item.id === source.id), ...source }))
-const save = () => {
-  writeFileSync(filename + '.tmp',JSON.stringify(state),{ mode:0o600 })
+const save = (record=state) => {
+  writeFileSync(filename + '.tmp',JSON.stringify(record),{ mode:0o600 })
   renameSync(filename + '.tmp',filename)
 }
-if (!real && !Object.keys(state.messages).length) { seedDemo(state); save() }
+if (!real && state.demoRevision !== 2) { seedDemo(state); save() }
 if (real) save()
 let pending
 async function runSync() {
@@ -80,6 +81,8 @@ const syncTimer = setInterval(() => {
 syncTimer.unref()
 if (real && state.refresh) runSync().catch(error => console.error('Startup sync failed:',error.message))
 
+const mode = real ? 'gmail' : 'demo'
+const backupLimit = 32 * 1024 * 1024
 const assets = new Set(['/', '/app.js', '/styles.css', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png', '/sw.js'])
 const mime = { '.js':'text/javascript', '.css':'text/css', '.svg':'image/svg+xml', '.png':'image/png', '.webmanifest':'application/manifest+json' }
 const hash = value => createHash('sha256').update(value).digest()
@@ -91,19 +94,102 @@ function equal(first, second) { return typeof first === 'string' && typeof secon
 function redirect(response, target) { response.writeHead(303,{ Location:target }); response.end() }
 function data(response, value, status = 200) { response.writeHead(status,{ 'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store' }); response.end(JSON.stringify(value)) }
 
-async function readInput(request) {
-  let body = ''
+async function readInput(request,limit=8192) {
+  const chunks = []
+  let length = 0
   for await (const chunk of request) {
-    body += chunk
-    if (body.length > 8192) throw new Error('輸入資料過長')
+    length += chunk.length
+    if (length <= limit) chunks.push(chunk)
   }
-  try { return JSON.parse(body || '{}') } catch { throw new Error('輸入格式無效') }
+  requireInput(length <= limit,'輸入資料過長')
+  try {
+    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error()
+    return parsed
+  } catch { throw new InputError('輸入格式無效') }
+}
+
+function download(response, filename, type, content) {
+  response.writeHead(200, { 'Content-Type':type+'; charset=utf-8', 'Content-Disposition':'attachment; filename="'+filename+'"', 'Cache-Control':'no-store' })
+  response.end(content)
+}
+
+function currentLedger(today) {
+  const view = ledger(state)
+  paymentStatuses(view.bills,state.messages,state.billPayments,today)
+  return view
+}
+
+function persist(fields) {
+  const next = { ...state,...fields }
+  save(next)
+  state = next
+}
+
+function updateTransaction(input,today) {
+  if (!input.id) {
+    const fields = transactionInput(input,today)
+    const id = 'manual-'+randomUUID()
+    persist({ manual:{ ...state.manual,[id]:fields } })
+    return
+  }
+  const entry=ledger(state).transactions.find(item=>item.id===input.id)
+  requireInput(entry,'找不到要修改的交易')
+  const edits={ ...state.edits }
+  for (const item of entry.evidence) delete edits[item.entryId]
+  if (input.action==='delete') {
+    requireInput(entry.source==='manual','只有手動補登的交易可以刪除')
+    const manual={ ...state.manual }
+    delete manual[entry.id]
+    persist({ manual,edits })
+  } else if (input.action==='reset') {
+    requireInput(entry.correction,'這筆交易沒有手動更正')
+    persist({ edits })
+  } else {
+    const fields = transactionInput(input,today,entry.source!=='manual' && (entry.kind==='unclassified' || entry.correction?.kind==='unclassified') ? transactionKinds : undefined)
+    if (entry.source==='manual') {
+      persist({ manual:{ ...state.manual,[entry.id]:fields },edits })
+    } else {
+      const patch = Object.fromEntries(Object.entries(fields).filter(([key,value])=>value!==(entry.correction?.[key] ?? entry[key])))
+      if (Object.keys(patch).length) edits[entry.id]={ updated:new Date().toISOString(), fields:patch }
+      persist({ edits })
+    }
+  }
+}
+
+function updateBill(input,today) {
+  const bill=currentLedger(today).bills.find(item=>item.key===input.id)
+  requireInput(bill?.amount > 0 && ['paid','open','auto'].includes(input.action),'找不到可更新的帳單狀態')
+  const billPayments={ ...state.billPayments }
+  if (input.action==='auto') delete billPayments[bill.key]
+  else if (input.action==='open') billPayments[bill.key]={ status:'open' }
+  else billPayments[bill.key]={ status:'paid', date:today }
+  persist({ billPayments })
+}
+
+function updateSubscription(input,today) {
+  const subscriptions={ ...state.subscriptions }
+  if (input.id) requireInput(Object.hasOwn(subscriptions,input.id),'這筆固定支出已移除')
+  if (input.action==='delete') {
+    requireInput(input.id,'找不到要移除的固定支出')
+    delete subscriptions[input.id]
+  } else {
+    const suggestion=input.suggestion && recurringSuggestions(ledger(state).transactions,today).find(item=>item.key===input.suggestion)
+    if (input.suggestion) requireInput(suggestion,'這筆建議已更新，請重新整理')
+    const fields=suggestion ? { title:suggestion.title, currency:suggestion.currency, day:suggestion.day, amount:suggestion.amount } : subscriptionInput(input)
+    const duplicate=Object.entries(subscriptions).some(([id,item])=>id!==input.id && item.currency===fields.currency && item.title.normalize('NFKC').toLowerCase()===fields.title.normalize('NFKC').toLowerCase())
+    requireInput(!duplicate,'這筆固定支出已在追蹤中')
+    subscriptions[input.id || 'subscription-'+randomUUID()]=fields
+  }
+  persist({ subscriptions })
 }
 
 function snapshot() {
-  const view = ledger(state)
+  const today = localDate()
+  const view = currentLedger(today)
   return {
-    ...view, demo:!real, connected:!real || Boolean(state.refresh), today:localDate(),
+    ...view, ...recurringView(view.transactions,state.subscriptions,today), currencies:Object.keys(zones), categories,
+    demo:!real, connected:!real || Boolean(state.refresh), today,
     sources:state.sources.map(({ id,name,initial,type,cardName,coverage,lastSync,error,attempt }) => ({
       id,name,initial,type,cardName,coverage,lastSync,error,attempt,
       failures:Object.values(state.messages).filter(entry => entry.source === id && entry.status === 'error').map(({ id,subject,error }) => ({ id,subject,error }))
@@ -160,10 +246,37 @@ const server = createServer(async (request,response) => {
     if (path.startsWith('/api/')) {
       if (!authorized) return data(response,{ login:true },401)
       if (request.method === 'GET' && path === '/api/dashboard') return data(response,snapshot())
+      if (request.method === 'GET' && path === '/api/backup') {
+        return download(response,'bill-radar-backup-'+localDate()+'.json','application/json',JSON.stringify(createBackup(state,mode)))
+      }
+      if (request.method === 'GET' && path === '/api/export.csv') {
+        const month=url.searchParams.get('month')
+        const currency=url.searchParams.get('currency')
+        requireInput((!month || /^\d{4}-(0[1-9]|1[0-2])$/.test(month)) && (!currency || Object.hasOwn(zones,currency)),'月份或幣別無效')
+        return download(response,'bill-radar'+(month?'-'+month:'')+'.csv','text/csv',exportCsv(ledger(state).transactions,state.sources,{ month,currency }))
+      }
+      if (request.method === 'GET' && path === '/api/reminder.ics') {
+        const bill=currentLedger(localDate()).bills.find(item=>item.key===url.searchParams.get('bill'))
+        requireInput(bill && ['pending','soon'].includes(bill.paymentStatus.state),'這期帳單目前沒有可下載的提醒')
+        const source=state.sources.find(item=>item.id===bill.source)
+        return download(response,'bill-radar-'+bill.period+'-'+bill.card+'.ics','text/calendar',billCalendar(bill,source?.cardName || source?.name || '信用卡'))
+      }
       if (request.method !== 'POST') return data(response,{ error:'找不到此功能' },404)
       if (request.headers['sec-fetch-site'] === 'cross-site' || (real && request.headers.origin !== config.origin) || !request.headers['content-type']?.startsWith('application/json')) return data(response,{ error:'要求無效' },403)
-      const input = await readInput(request)
-      if (path === '/api/sync') {
+      const input = await readInput(request,path==='/api/restore'?backupLimit:8192)
+      if (path === '/api/restore') {
+        requireInput(input.confirm === true,'請確認要合併還原備份')
+        if (pending) return data(response,{ error:'同步進行中，請稍後再還原' },409)
+        const { combined,added,retained } = mergeBackup(state,input.backup,mode)
+        persist(combined)
+        return data(response,{ ...snapshot(), restore:{ added,retained } })
+      } else if (path === '/api/transaction') {
+        updateTransaction(input,localDate())
+      } else if (path === '/api/bill-payment') {
+        updateBill(input,localDate())
+      } else if (path === '/api/subscription') {
+        updateSubscription(input,localDate())
+      } else if (path === '/api/sync') {
         await runSync()
       } else if (path === '/api/retry') {
         const record = state.messages[input.id]
@@ -191,6 +304,7 @@ const server = createServer(async (request,response) => {
     response.writeHead(200,{ 'Content-Type':(mime[extname(file)] || 'text/html') + (extname(file) === '.png' ? '' : '; charset=utf-8'), 'Cache-Control':'no-cache' })
     response.end(request.method === 'HEAD' ? undefined : readFileSync(new URL('./public' + file,import.meta.url)))
   } catch (error) {
+    if (error instanceof InputError && !response.headersSent) return data(response,{ error:error.message },400)
     if (!response.headersSent) data(response,{ error:request.method === 'POST' ? '處理失敗，請稍後重試' : '暫時無法載入資料' },500)
     else response.end()
     console.error(error.message)

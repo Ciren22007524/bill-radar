@@ -13,6 +13,9 @@ export function seedDemo(state, now = new Date()) {
   const previous = new Date(first)
   previous.setUTCDate(0)
   const prior = localDate(previous).slice(0,7)
+  const olderEnd = new Date(prior+'-01T12:00:00Z')
+  olderEnd.setUTCDate(0)
+  const older = localDate(olderEnd).slice(0,7)
   const day = n => current + '-' + String(Math.min(Number(today.slice(8)), n)).padStart(2,'0')
   const stamp = (date,hour='12:00') => date + 'T' + hour + ':00+08:00'
   function notice(id, source, type, title, amount, date, hour, category='', extra='') {
@@ -39,22 +42,34 @@ export function seedDemo(state, now = new Date()) {
   notice('demo-utility','bank','消費','社區管理費',3000,day(4),'08:00','居家帳務',card)
   notice('demo-bike','bank','消費','自行車租借',2040,day(3),'18:00','交通出行',card)
   notice('demo-topup','wallet','儲值','錢包儲值',1000,day(3),'12:10')
-  notice('demo-payment','bank','繳卡費','信用卡費',8900,day(2),'09:10')
+  notice('demo-payment','bank','繳卡費','信用卡費',8900,day(2),'09:10','其他支出',card+'\n帳單期別：'+older)
   notice('demo-pending','bank','入帳','轉入款項',1800,day(2),'11:20')
   const last = localDate(previous)
   notice('demo-prior-salary','bank','薪資','每月薪資',54800,prior + '-03','08:30')
+  notice('demo-prior-music','bank','消費','Spotify Premium',159,prior+'-08','10:11','娛樂訂閱',card)
   notice('demo-prior-coffee','bank','消費','路易莎咖啡',135,last,'10:00','餐飲美食',card)
   notice('demo-prior-shop','bank','消費','無印良品',1350,last,'15:00','生活購物',card + '\n參考號：BR099')
   notice('demo-refund','bank','退款','無印良品',270,day(2),'12:00','其他支出',card + '\n原交易參考號：BR099')
   const due = new Date(first)
   due.setUTCDate(18)
+  const itemized = [
+    '',
+    '結帳起日：'+prior+'-01',
+    '結帳迄日：'+last,
+    '明細：',
+    prior+'-08 | Spotify Premium | 159 | 娛樂訂閱',
+    prior+'-18 | 家具訂單 | 15880 | 居家帳務 | F326 | 分期',
+    prior+'-23 | 國外交易手續費 | 120 | 其他支出 | F330 | 手續費',
+    last+' | 無印良品 | 1350 | 生活購物 | BR099'
+  ].join('\n')
   for (const [id,period,date,amount,dueDate,details] of [
-    ['demo-bill',prior,day(2),18420,localDate(due),''],
+    ['demo-bill',prior,day(2),18420,localDate(due),itemized],
     ['demo-old-bill',prior,prior + '-01',8900,prior + '-18',''],
-    ['demo-history',localDate(new Date(previous.getTime() - 32*86400000)).slice(0,7),prior + '-02',8900,prior + '-18','']
+    ['demo-history',older,prior + '-02',8900,prior + '-25','']
   ]) {
     putMessage(state,{ id, source:'bank', subject:'電子帳單通知', received:new Date(stamp(date)).toISOString(),
       body:`類型：帳單\n帳單期別：${period}\n幣別：TWD\n${card}\n應繳金額：${amount}\n繳款截止日：${dueDate}${details}` })
   }
+  state.demoRevision = 2
   for (const source of state.sources) source.lastSync = now.toISOString()
 }

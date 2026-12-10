@@ -5,7 +5,7 @@ export function localDate(date = new Date()) {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei' }).format(date)
 }
 
-function dateValue(value) {
+export function dateValue(value) {
   const match = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?:\s+(\d{2}):(\d{2})(?::\d{2})?)?$/.exec(value)
   if (!match) throw new Error('日期欄位缺漏或格式不符')
   const [, y, m, d, h, min] = match
@@ -15,7 +15,7 @@ function dateValue(value) {
   return { day, time: h ? Date.parse(day + 'T' + h + ':' + min + ':00+08:00') : null }
 }
 
-function money(value, currency) {
+export function money(value, currency) {
   const scale = zones[currency]
   const match = /^(\d+|\d{1,3}(?:,\d{3})+)(?:\.(\d+))?$/.exec(String(value ?? '').trim())
   if (scale === undefined || !match || (match[2]?.length ?? 0) > scale) throw new Error('金額或幣別欄位無效')
@@ -24,15 +24,20 @@ function money(value, currency) {
   return amount
 }
 
+export const transactionKinds = ['expense','refund','income','transfer','unclassified']
+
 const field = (fields, ...names) => names.map(name => fields[name]).find(Boolean)
-const kindNames = { 消費:'expense', 付款:'expense', 退款:'refund', 入帳:'unclassified', 外部收入:'income', 薪資:'income', 轉帳:'transfer', 自有帳戶互轉:'transfer', 儲值:'transfer', 繳卡費:'transfer', 繳信用卡費:'transfer' }
+const kindNames = { 消費:'expense', 付款:'expense', 退款:'refund', 入帳:'unclassified', 外部收入:'income', 薪資:'income', 轉帳:'transfer', 自有帳戶互轉:'transfer', 儲值:'transfer', 繳卡費:'transfer', 繳信用卡費:'transfer', 手續費:'expense', 分期:'expense' }
 
 function transaction(fields, fallback = {}) {
   const lookup = (...keys) => field(fields, ...keys)
-  let kind = kindNames[lookup('類型', '交易類型')]
+  const label = lookup('類型', '交易類型')
+  const purpose = lookup('用途', '摘要') || ''
+  let kind = kindNames[label]
   const title = lookup('店家', '商家', '交易說明', '說明', '用途') || (kind === 'unclassified' ? '銀行入帳' : '')
   if (kind === 'unclassified' && /薪資|薪轉|外部收入/.test(lookup('用途', '摘要') || '')) kind = 'income'
-  if (kind === 'unclassified' && /自有帳戶互轉|錢包儲值|繳卡費|信用卡費/.test(lookup('用途', '摘要') || '')) kind = 'transfer'
+  if (kind === 'unclassified' && /自有帳戶互轉|錢包儲值|繳卡費|信用卡費/.test(purpose)) kind = 'transfer'
+  const billPayment = kind === 'transfer' && /^(繳卡費|繳信用卡費|信用卡繳款|信用卡費)$/.test(purpose || label)
   if (!kind || !title) throw new Error('交易類型或說明缺漏')
   const currency = (lookup('幣別') || fallback.currency || '').toUpperCase()
   const amount = money(lookup('金額', '交易金額', '入帳金額'), currency)
@@ -44,7 +49,9 @@ function transaction(fields, fallback = {}) {
     card: lookup('卡片末四碼', '卡號末四碼') || fallback.card || '',
     payment: lookup('付款方式') || '',
     reference: lookup('參考號', '交易參考號', '交易序號') || '',
-    original: lookup('原交易參考號') || ''
+    original: lookup('原交易參考號') || '',
+    ...(billPayment ? { billPayment, billPeriod:lookup('帳單期別')?.replace('/', '-') || '' } : {}),
+    ...(['手續費','分期'].includes(label) ? { statementType:label } : {})
   }
 }
 
@@ -54,7 +61,7 @@ export function parse(body) {
     const match = /^\s*([^:]+?)\s*:\s*(.*?)\s*$/.exec(line)
     return match ? [[match[1], match[2]]] : []
   }))
-  if (field(fields, '類型', '交易類型') !== '帳單' && !fields['帳單期別']) return { transactions: [transaction(fields)] }
+  if (field(fields, '類型', '交易類型') !== '帳單' && !fields['應繳金額']) return { transactions: [transaction(fields)] }
   const period = (fields['帳單期別'] || '').replace('/', '-')
   const card = field(fields, '卡片末四碼', '卡號末四碼')
   const currency = (fields['幣別'] || '').toUpperCase()
@@ -64,7 +71,10 @@ export function parse(body) {
     const [date, title, amount, category, reference, kind = '消費', original] = row.split('|').map(v => v.trim())
     return transaction({ 日期:date, 說明:title, 金額:amount, 分類:category, 參考號:reference, 類型:kind, 原交易參考號:original }, { card, currency })
   })
-  return { bill: { period, card, currency, amount: money(fields['應繳金額'], currency), due: dateValue(fields['繳款截止日']).day, coverage: transactions.length ? 'details' : 'total', count: transactions.length }, transactions }
+  const start = fields['結帳起日'] ? dateValue(fields['結帳起日']).day : ''
+  const end = fields['結帳迄日'] ? dateValue(fields['結帳迄日']).day : ''
+  if (Boolean(start) !== Boolean(end) || start > end) throw new Error('帳單涵蓋日期無效')
+  return { bill: { period, card, currency, amount: money(fields['應繳金額'], currency), due: dateValue(fields['繳款截止日']).day, coverage: transactions.length ? 'details' : 'total', count: transactions.length, start, end }, transactions }
 }
 
 const compatible = (a, b) => a.kind === b.kind && a.currency === b.currency && a.amount === b.amount && (!a.card || !b.card || a.card === b.card)
@@ -96,6 +106,10 @@ export function ledger(state) {
     transactions.forEach((entry,index) => entries.push({ ...entry, id: record.id + ':' + index, mail:record.id, source:record.source, statement: Boolean(bill) }))
   }
 
+  for (const [id,entry] of Object.entries(state.manual || {})) {
+    entries.push({ ...entry, id, mail:'', source:'manual', statement:false, time:null, payment:'', reference:'', original:'' })
+  }
+
   const notices = entries.filter(entry => !entry.statement)
   const statements = entries.filter(entry => entry.statement && [...bills.values()].some(bill => bill.mail === entry.mail))
   const groups = new Map(notices.map(entry => [entry.id, [entry]]))
@@ -107,7 +121,7 @@ export function ledger(state) {
   const merge = (a,b) => {
     const left = groups.get(a.id), right = groups.get(b.id)
     if (!left || !right) return
-    const bankFirst = a.card && b.card && state.sources.find(source => source.id === b.source)?.type === 'bank'
+    const bankFirst = a.source === 'manual' || (b.source !== 'manual' && a.card && b.card && state.sources.find(source => source.id === b.source)?.type === 'bank')
     const key = bankFirst ? b.id : a.id
     groups.delete(a.id)
     groups.delete(b.id)
@@ -174,20 +188,48 @@ export function ledger(state) {
 
   const flagged = new Set(review.flatMap(item => [item.entry.id, ...item.options.map(option => option.id)]))
   const transactions = [...groups.values()].map(group => {
-    const entry = { ...group[0], evidence:group.map(item => ({ id:item.mail, source:item.source, statement:item.statement })), flagged:group.some(item => flagged.has(item.id)) }
-    if (entry.kind === 'unclassified') {
-      if (state.classifications?.[entry.id]) entry.kind = state.classifications[entry.id]
-      else review.push({ type:'classification', entry, options:[] })
+    const entry = {
+      ...group[0],
+      evidence:group.map(item => ({ id:item.mail || item.id, entryId:item.id, source:item.source, statement:item.statement })),
+      flagged:group.some(item => flagged.has(item.id))
     }
+    if (entry.kind === 'unclassified' && state.classifications?.[entry.id]) entry.kind = state.classifications[entry.id]
+    const edit = group.map(item => state.edits?.[item.id]).filter(Boolean).sort((a,b) => b.updated.localeCompare(a.updated))[0]
+    if (edit) {
+      entry.correction = Object.fromEntries(Object.keys(edit.fields).map(key => [key,entry[key]]))
+      Object.assign(entry,edit.fields)
+    }
+    if (entry.kind === 'unclassified') review.push({ type:'classification', entry, options:[] })
     return entry
   })
   for (const entry of transactions.filter(item => item.kind === 'refund' && item.original)) {
-    const originals = transactions.filter(item => item.kind === 'expense' && item.currency === entry.currency && item.day <= entry.day && (!entry.card || !item.card || entry.card === item.card) && groups.get(item.id).some(evidence => evidence.reference === entry.original))
+    const actual = groups.get(entry.id)[0]
+    const originals = transactions.filter(item => groups.get(item.id).some(evidence => evidence.kind === 'expense' &&
+      evidence.currency === actual.currency && evidence.day <= actual.day && (!actual.card || !evidence.card || actual.card === evidence.card) &&
+      evidence.reference === actual.original))
     if (originals.length === 1) {
       entry.originalId = originals[0].id
-      entry.category = originals[0].category
+      if (Object.hasOwn(entry.correction || {},'category')) entry.correction.category = originals[0].category
+      else entry.category = originals[0].category
     }
   }
   transactions.sort((a,b) => b.day.localeCompare(a.day) || (b.time || 0)-(a.time || 0))
-  return { transactions, bills:[...bills.values()].sort((a,b) => b.period.localeCompare(a.period)), review }
+  const statementsByMail = Map.groupBy(statements,entry => entry.mail)
+  const orderedBills = [...bills.values()].sort((a,b) => b.period.localeCompare(a.period))
+  for (const bill of orderedBills) {
+    const rows = statementsByMail.get(bill.mail) || []
+    const billKey = [bill.source,bill.card,bill.period,bill.currency].join('/')
+    bill.key = billKey
+    if (!rows.length) continue
+    const linked = new Map(transactions.flatMap(entry => entry.evidence.filter(item => item.statement && item.id === bill.mail).map(item => [item.entryId,entry.id])))
+    const net = rows.reduce((sum,row) => sum + (row.kind === 'expense' ? row.amount : row.kind === 'refund' ? -row.amount : 0),0)
+    bill.reconciliation = {
+      net, difference:bill.amount-net,
+      rows:rows.map(row => ({ id:row.id, day:row.day, title:row.title, kind:row.kind, amount:row.amount, type:row.statementType || '', transactionId:linked.get(row.id), status:!linked.has(row.id) ? 'review' : linked.get(row.id) === row.id ? 'backfilled' : 'matched' })),
+      unmatched:bill.start ? transactions.filter(entry => entry.day >= bill.start && entry.day <= bill.end && entry.currency === bill.currency &&
+        entry.card === bill.card && ['expense','refund'].includes(entry.kind) && entry.evidence.some(item => !item.statement && (item.source === bill.source || item.source === 'manual')) &&
+        !entry.evidence.some(item => item.statement && item.id === bill.mail)).map(({ id, day, title, amount, kind }) => ({ id,day,title,amount,kind })) : []
+    }
+  }
+  return { transactions, bills:orderedBills, review }
 }
