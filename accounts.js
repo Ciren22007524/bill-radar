@@ -42,6 +42,14 @@ export function accountInput(input,today) {
   return { name,type,currency,opened,opening,...(salary?{ salary }:{}) }
 }
 
+export function balanceCheckInput(input,account,today) {
+  requireInput(account,'找不到核對帳戶')
+  const day=inputDay(input.day)
+  const notes=text(input.notes)
+  requireInput(day>=account.opened && day<=today && notes.length<=1000,'日期須在帳戶涵蓋期間內，備註最多 1000 字')
+  return { day,observed:inputAmount(input.observed,account.currency,true),notes }
+}
+
 export function goalInput(input) {
   const title=text(input.title)
   const currency=input.currency
@@ -55,6 +63,16 @@ export function goalInput(input) {
 
 export const entryAliases = entry=>[...new Set([entry.id,...entry.evidence.map(item=>item.entryId)])]
 const naturalDirection=kind=>({ expense:'out',income:'in',refund:'in' })[kind]
+
+export function assignmentFor(state,entry,input,today) {
+  requireInput(entry && entry.kind!=='unclassified','請先確認交易類型或重新載入交易')
+  if (!input.account) return undefined
+  const account=Object.hasOwn(state.accounts || {},input.account) && state.accounts[input.account]
+  requireInput(account && account.currency===entry.currency && entry.day>=account.opened && entry.day<=today,'帳戶幣別或期初日期與交易不相容')
+  const direction=naturalDirection(entry.kind) || input.direction
+  requireInput(['out','in'].includes(direction),'請選擇轉出或轉入')
+  return { account:input.account,direction }
+}
 
 export function accountView(view,state,today) {
   const accounts=Object.entries(state.accounts || {}).map(([id,account])=>({ ...account,id,balance:account.opening,entries:0 }))
@@ -99,7 +117,21 @@ export function accountView(view,state,today) {
     const matches=incoming.filter(into=>compatible(out,into))
     return matches.length?[{ out:out.id, into:matches.map(entry=>entry.id) }]:[]
   })
-  return { accounts,assignments,unassigned,pairs,pending,candidates }
+  const unassignedSet=new Set(unassigned)
+  const checks=Object.entries(state.balanceChecks || {}).flatMap(([id,record])=>{
+    const account=byId.get(record.account)
+    if (!account || record.day<account.opened || record.day>today) return []
+    let estimated=account.opening
+    const candidates=[]
+    for (const entry of view.transactions) {
+      if (entry.day<account.opened || entry.day>record.day || entry.currency!==account.currency) continue
+      const assignment=assignments[entry.id]
+      if (assignment?.account===account.id) estimated+=assignment.direction==='in'?entry.amount:-entry.amount
+      if (unassignedSet.has(entry.id)) candidates.push(entry.id)
+    }
+    return [{ ...record,id,estimated,difference:record.observed-estimated,candidates }]
+  }).sort((a,b)=>b.day.localeCompare(a.day) || b.updated.localeCompare(a.updated))
+  return { accounts,assignments,unassigned,pairs,pending,candidates,checks }
 }
 
 export function closeView(view,accounts,saved={},today) {
@@ -123,13 +155,18 @@ export function closeView(view,accounts,saved={},today) {
     month.rows.push([bill.key,bill.mail,bill.amount,bill.due,bill.reconciliation?.difference ?? null])
     if (bill.reconciliation?.difference) month.bills.push(bill.mail)
   }
+  for (const check of accounts.checks || []) {
+    const period=ensure(check.day.slice(0,7))
+    const checks=period.balanceChecks ||= []
+    checks.push([check.id,check.observed,check.estimated,check.notes])
+  }
   for (const [period,month] of Object.entries(data)) {
     const digest=createHash('sha256').update(JSON.stringify(month)).digest('hex')
     const checks={
       classification:month.reviews.filter(([type])=>type==='classification').length,
       duplicate:month.reviews.filter(([type])=>type==='duplicate').length,
       statement:month.reviews.filter(([type])=>type==='statement').length,
-      transfers:month.transfers.length,unassigned:month.unassigned.length,bills:month.bills.length
+      transfers:month.transfers.length,unassigned:month.unassigned.length,bills:month.bills.length,balanceChecks:(month.balanceChecks || []).filter(([,observed,estimated])=>observed!==estimated).length
     }
     const checkpoint=saved[period]
     periods[period]={ digest,checks, count:month.entries.length,

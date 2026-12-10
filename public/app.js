@@ -1,3 +1,5 @@
+import { annualSummary } from './reporting.js'
+
 const icons = {
   radar:'<path d="M12 2a10 10 0 1 0 10 10M12 6a6 6 0 1 0 6 6m-6 0 8-8"/><circle cx="12" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="20" cy="4" r="1.5" fill="currentColor" stroke="none"/>',
   bell:'<path d="M18 8a6 6 0 0 0-12 0c0 7-2 7-2 9h16c0-2-2-2-2-9M10 21h4"/>',
@@ -42,7 +44,7 @@ const app = document.querySelector('#app')
 const dialog = document.querySelector('#dialog')
 let advancedSearch, csvPreview, csvFile, deviceEnabled=false
 let model, month, currency = 'TWD', filter = 'all', search = '', busy = false, toastTimeout, focusReturn
-const secondaryPages = [['alerts','通知中心'],['installments','分期付款預測'],['accounts','帳戶餘額'],['closing','月底結帳'],['cashflow','現金流與目標']]
+const secondaryPages = [['alerts','通知中心'],['installments','分期付款預測'],['accounts','帳戶餘額'],['closing','月底結帳'],['cashflow','現金流與目標'],['balance-checks','帳戶餘額核對'],['annual','年度報表']]
 const page = () => [...nav,...secondaryPages].find(([id]) => location.hash === '#' + id)?.[0] || 'overview'
 const current = () => model.today.slice(0,7)
 const isLocalTransaction = entry => ['manual','csv'].includes(entry.source)
@@ -66,11 +68,11 @@ const problemCount = () => model.review.length + model.sources.reduce((sum,sourc
 function header() {
   const active = page()
   const [,title] = [...nav,...secondaryPages].find(([id]) => id===active)
-  const description = { overview:'掌握每月收支、帳單與同步狀態。', transactions:'查詢交易明細與來源通知。', bills:'查看繳款進度、到期提醒與帳單對帳明細。', recurring:'追蹤訂閱、固定扣款和最近一次金額變動。', reports:'查看各分類預算與近六個月收支。', sources:'查看信箱連線、涵蓋範圍與待核對項目。', alerts:'查看預算、帳單到期與來源異常提醒。', installments:'查看每期金額、剩餘期數與未來六個月應計金額。', accounts:'設定期初餘額、歸戶交易與配對轉帳。', closing:'核對各月的帳務問題與結帳進度。', cashflow:'查看未來 90 天的已知收付及儲蓄進度。' }[active]
+  const description = { overview:'掌握每月收支、帳單與同步狀態。', transactions:'查詢交易明細與來源通知。', bills:'查看繳款進度、到期提醒與帳單對帳明細。', recurring:'追蹤訂閱、固定扣款和最近一次金額變動。', reports:'查看各分類預算與近六個月收支。', sources:'查看信箱連線、涵蓋範圍與待核對項目。', alerts:'查看預算、帳單到期與來源異常提醒。', installments:'查看每期金額、剩餘期數與未來六個月應計金額。', accounts:'設定期初餘額、歸戶交易與配對轉帳。', closing:'核對各月的帳務問題與結帳進度。', cashflow:'查看未來 90 天的已知收付及儲蓄進度。', 'balance-checks':'比較實際餘額和帳簿估算，追查未歸戶交易。', annual:'比較全年逐月收支與分類支出。' }[active]
   return '<header class="page-header"><div><div class="eyebrow"><span></span><span class="desktop-eyebrow">個人財務</span><span class="mobile-eyebrow">帳單雷達</span></div><h1>'+title+'</h1><p>'+description+'</p></div><div class="header-actions">'+
     (['overview','reports','closing'].includes(active) || (active==='transactions' && !advancedSearch) ? monthControls() : '')+
     (active==='transactions'?actionButton('new-transaction','補登交易','',true):active==='recurring'?actionButton('new-subscription','新增固定支出','',true):'')+
-    (active==='installments'?actionButton('new-installment','新增分期','',true):active==='accounts'?actionButton('new-account','新增帳戶','',true):'')+
+    (active==='installments'?actionButton('new-installment','新增分期','',true):active==='accounts'?actionButton('new-account','新增帳戶','',true):active==='balance-checks' && model.accounts.accounts.length?actionButton('new-balance-check','新增核對','',true):'')+
     (active==='alerts'?'':alertShortcut())+
     '<button type="button" class="button sync-button" data-action="sync" '+(busy?'disabled aria-busy="true"':'')+'>'+icon('refresh',17)+'<span>'+(busy?'同步中…':'立即同步')+'</span></button></div></header>'
 }
@@ -148,6 +150,130 @@ function overview() {
   const summary = monthSummary()
   return hero(summary)+'<div class="overview-tools">'+link('accounts','帳戶餘額')+link('closing','月底結帳')+link('cashflow','現金流與目標')+'</div><div class="content-grid">'+spending(summary)+upcoming()+recent()+statuses()+'</div>'
 }
+const batchSelection=new Set()
+let batchMode=false
+const batchLabels={ category:'批次分類',account:'批次歸戶' }
+
+function batchControls() {
+  if (!batchMode) return '<div id="batch-controls"></div>'
+  const hasSelection=batchSelection.size>0
+  return '<div id="batch-controls" class="batch-controls"><strong aria-live="polite">已選 '+batchSelection.size+' 筆</strong>'+
+    actionButton('batch-select-all','選取目前結果')+
+    (hasSelection?actionButton('batch-category','批次分類')+actionButton('batch-account','批次歸戶','',true):'')+
+    actionButton('batch-toggle','完成選取')+'</div>'
+}
+
+function updateBatchControls() {
+  const controls=document.querySelector('#batch-controls')
+  if (controls) controls.outerHTML=batchControls()
+}
+
+function batchRows(entries) {
+  return entries.map(entry=>batchMode?'<div class="batch-row"><input type="checkbox" class="batch-select" value="'+esc(entry.id)+'" aria-label="選取 '+esc(entry.title)+'" '+
+    (batchSelection.has(entry.id)?'checked':'')+'>'+transactionRow(entry)+'</div>':transactionRow(entry)).join('')
+}
+
+function batchHistory() {
+  if (!model.batchOperations.length) return ''
+  return '<details class="batch-history"><summary>批次操作紀錄</summary>'+model.batchOperations.map(item=>'<div class="statement-row import-history-row"><span><strong>'+
+    esc(batchLabels[item.operation])+' · '+item.count+' 筆</strong><small>'+syncDate(item.created)+(item.undone?' · 已撤銷':'')+'</small></span>'+
+    (item.undone?'':actionButton('batch-undo','撤銷批次',item.id))+'</div>').join('')+'</details>'
+}
+
+function batchForm(operation) {
+  const entries=model.transactions.filter(entry=>batchSelection.has(entry.id))
+  if (!entries.length) return
+  if (operation==='category' && entries.some(entry=>!['expense','refund'].includes(entry.kind))) {
+    notify('批次分類只支援支出與退款')
+    return
+  }
+  if (operation==='account' && entries.some(entry=>entry.kind==='unclassified')) {
+    notify('請先確認所選入帳的交易類型')
+    return
+  }
+  const accounts=model.accounts.accounts.filter(account=>entries.every(entry=>entry.currency===account.currency && entry.day>=account.opened))
+  const hasTransfer=entries.some(entry=>entry.kind==='transfer')
+  const values=operation==='category'?
+    selection('category','套用分類',model.categories.map(item=>[item,item]),'其他支出'):
+    '<label><span>套用帳戶</span><select name="account">'+renderOptions([['','清除所選交易的帳戶歸屬'],...accounts.map(item=>[item.id,item.name])],accounts[0]?.id||'')+'</select></label>'+
+    (hasTransfer?selection('direction','所選轉帳方向',[['out','轉出'],['in','轉入']],'out'):'')
+  dialogContent(batchLabels[operation],'<p>將套用到 '+entries.length+' 筆所選交易。可在批次操作紀錄撤銷。</p>'+
+    (operation==='account' && !accounts.length?'<p class="coverage-note">沒有與全部所選交易相容的帳戶，可改選交易或清除歸屬。</p>':'')+
+    '<form class="editor" data-form="transaction-batch" data-operation="'+operation+'">'+values+
+    '<div class="dialog-actions">'+submitLabel('確認套用')+'</div></form>')
+}
+
+const balanceLabel = check => check.difference===0?'餘額相符':'差額 '+fullMoney(check.difference,check.currency)
+
+function balanceChecksPage() {
+  const checks=model.accounts.checks
+  const rows=checks.map(check=>{
+    const account=model.accounts.accounts.find(item=>item.id===check.account)
+    if (!account) return ''
+    return '<button type="button" class="account-card" data-action="show-balance-check" data-id="'+esc(check.id)+'">'+
+      '<span class="transaction-icon '+(check.difference?'peach':'mint')+'">'+icon(check.difference?'warning':'check',18)+'</span>'+
+      '<span><strong>'+esc(account.name)+'</strong><small>'+asDate(check.day)+' · 銀行或帳戶餘額 '+fullMoney(check.observed,account.currency)+'</small></span>'+
+      '<span class="account-balance">'+esc(balanceLabel({ ...check,currency:account.currency }))+'</span></button>'
+  }).join('')
+  return '<section class="panel main-panel"><div class="panel-head"><div><h2>餘額核對紀錄</h2><p>用同一天的日終帳戶餘額比較帳簿。</p></div>'+link('accounts','返回帳戶')+'</div>'+
+    (rows||blank('check','尚無餘額核對紀錄',model.accounts.accounts.length?'新增實際餘額即可比較差額。':'先建立帳戶，再輸入實際餘額。'))+'</section>'
+}
+
+function balanceCheckForm(id='',currentAccount='') {
+  const check=model.accounts.checks.find(row=>row.id===id)
+  if (id && !check) return
+  const account=model.accounts.accounts.find(row=>row.id===(check?.account||currentAccount)) || model.accounts.accounts[0]
+  if (!account) return
+  const code=account.currency
+  dialogContent(check?'編輯餘額核對':'新增餘額核對','<form class="editor" data-form="balance-check" data-id="'+esc(id)+'"><div class="editor-grid">'+
+    (check?'<p>'+esc(account.name)+' · '+code+'</p>':'<label><span>核對帳戶</span><select id="balance-account" name="account">'+renderOptions(model.accounts.accounts.map(item=>[item.id,item.name+' · '+item.currency]),account.id)+'</select></label>')+
+    formInput('day','日終餘額日期',check?.day||model.today,'type="date" min="'+account.opened+'" max="'+model.today+'" required')+
+    formInput('observed','實際餘額（'+code+'）',fieldMoney(check?.observed,code),'inputmode="decimal" maxlength="24" required')+
+    '</div><label><span>核對備註</span><textarea name="notes" rows="3" maxlength="1000">'+esc(check?.notes||'')+'</textarea></label>'+
+    '<p>差額等於實際餘額減去當日帳簿估算。儲存核對不會調整帳戶餘額。</p><div class="dialog-actions">'+
+    (check?actionButton('delete-balance-check','移除核對',id):'')+submitLabel('儲存核對')+'</div></form>')
+}
+
+function showBalanceCheck(id) {
+  const check=model.accounts.checks.find(row=>row.id===id)
+  const account=check && model.accounts.accounts.find(row=>row.id===check.account)
+  if (!account) return
+  const code=account.currency
+  const candidates=check.candidates.slice(0,12).map(key=>model.transactions.find(entry=>entry.id===key)).filter(Boolean)
+  dialogContent(account.name+' · 餘額核對',kv([['日終餘額日期',check.day],['實際餘額',fullMoney(check.observed,code)],
+    ['帳簿估算',fullMoney(check.estimated,code)],['差額',fullMoney(check.difference,code)],...(check.notes?[['備註',check.notes]]:[])])+
+    '<h3>同期未歸戶交易</h3><p>'+check.candidates.length+' 筆同幣別交易，可能屬於此帳戶或其他帳戶。</p>'+
+    (candidates.length?candidates.map(transactionRow).join(''):'')+
+    '<div class="dialog-actions">'+(check.candidates.length>12?link('transactions','查看交易'):'')+
+    actionButton('edit-balance-check','編輯核對',id,true)+'</div>')
+}
+
+let annualYear
+function annualPage() {
+  const currentYear=model.today.slice(0,4)
+  const year=annualYear || currentYear
+  const years=[...new Set([currentYear,...Object.keys(model.reports).map(key=>key.slice(0,4))])].filter(item=>item<=currentYear).sort().reverse()
+  const { months,totals }=annualSummary(model.reports,year,currency)
+  const labels=[['income','總收入'],['expense','淨支出'],['balance','收支結餘']]
+  const rows=months.map(row=>'<tr><th scope="row">'+
+    (row.month<=current()?'<button type="button" class="annual-month" data-action="annual-month" data-id="'+row.month+'">'+Number(row.month.slice(5))+' 月</button>':Number(row.month.slice(5))+' 月')+
+    '</th>'+labels.map(([field])=>'<td>'+ (row.count?fullMoney(row[field]):'—') +'</td>').join('')+'</tr>').join('')
+  const categoriesInYear=categories.map(category=>[...category,totals.amounts[category[0]] || 0]).filter(item=>item[4]!==0).sort((a,b)=>b[4]-a[4])
+  const positive=categoriesInYear.reduce((sum,item)=>sum+Math.max(0,item[4]),0)
+  const bars=categoriesInYear.map(([label,color,glyph,tone,amount])=>'<div class="budget-row annual-category"><span class="transaction-icon '+tone+'">'+icon(glyph,18)+'</span>'+
+    '<span class="budget-body"><strong>'+label+'</strong><span class="budget-rail" aria-hidden="true"><i style="--progress:'+
+    (positive?Math.max(0,amount)/positive*100:0)+'%;--budget-color:'+color+'"></i></span></span><strong>'+fullMoney(amount)+'</strong></div>').join('')
+  return '<div class="annual-layout"><section class="panel main-panel annual-summary"><div class="panel-head"><div><h2>'+year+' 年收支</h2><p>'+totals.count+' 筆收支紀錄 · '+currency+'</p></div>'+
+    '<a class="button" href="/api/annual.csv?year='+year+'&amp;currency='+currency+'" download>下載年度 CSV</a></div>'+
+    '<div class="section-actions annual-pickers"><label><span>年度</span><select id="annual-year" class="button" aria-label="年度">'+renderOptions(years.map(item=>[item,item+' 年']),year)+'</select></label>'+
+    '<label><span>幣別</span><select id="annual-currency" class="button" aria-label="幣別">'+renderOptions(model.currencies.map(item=>[item,item]),currency)+'</select></label></div>'+
+    '<dl class="trend-metrics">'+labels.map(([field,label])=>'<div><dt>'+label+'</dt><dd>'+fullMoney(totals[field])+'</dd></div>').join('')+'</dl></section>'+
+    '<section class="panel main-panel"><div class="panel-head"><div><h2>逐月比較</h2><p>點選月份查看明細。</p></div>'+link('reports','月度趨勢')+'</div>'+
+    '<table class="annual-table"><thead><tr><th scope="col">月份</th>'+labels.map(([,label])=>'<th scope="col">'+label+'</th>').join('')+'</tr></thead><tbody>'+rows+'</tbody></table></section>'+
+    '<section class="panel main-panel"><div class="panel-head"><div><h2>年度分類支出</h2><p>退款沖減退款月份對應的分類。</p></div><span class="minor-icon">'+icon('chart',19)+'</span></div>'+
+    (bars||blank('wallet','沒有分類支出','選擇其他年度或幣別查看。'))+'</section></div>'
+}
+
 const normalizedSearch = value => String(value || '').normalize('NFKC').toLowerCase().trim()
 
 function filterTransactions() {
@@ -192,8 +318,8 @@ function transactionPage() {
   return '<section class="panel main-panel"><div class="panel-head"><div><h2>'+title+'</h2><p id="result-count">'+entries.length+' 筆紀錄</p></div><div class="section-actions"><label class="search">'+icon('search',18)+'<input id="search" type="search" placeholder="搜尋店家或來源" aria-label="搜尋交易" value="'+esc(search)+'"></label>'+
     actionButton('advanced-search',advancedSearch?'編輯跨月條件':'跨月篩選')+
     (advancedSearch?actionButton('clear-advanced','回到單月'):'<a class="button" href="/api/export.csv?month='+month+'&amp;currency='+currency+'" download>匯出本月 CSV</a>')+
-    actionButton('import-csv','匯入 CSV')+'</div></div>'+range+'<div class="filters" aria-label="交易類型">'+[['all','全部'],...Object.entries(kinds)].map(([id,label])=>'<button data-action="filter" data-id="'+id+'" aria-pressed="'+(filter===id)+'">'+label+'</button>').join('')+'</div>'+
-    searchTotals(entries)+'<div class="transaction-list" id="transaction-results">'+(entries.length?entries.map(transactionRow).join(''):blank('search','沒有符合的交易','試著調整日期、幣別或搜尋條件。'))+'</div></section>'
+    actionButton('import-csv','匯入 CSV')+(batchMode?'':actionButton('batch-toggle','選取多筆'))+'</div></div>'+range+'<div class="filters" aria-label="交易類型">'+[['all','全部'],...Object.entries(kinds)].map(([id,label])=>'<button data-action="filter" data-id="'+id+'" aria-pressed="'+(filter===id)+'">'+label+'</button>').join('')+'</div>'+
+    searchTotals(entries)+batchControls()+'<div class="transaction-list" id="transaction-results">'+(entries.length?batchRows(entries):blank('search','沒有符合的交易','試著調整日期、幣別或搜尋條件。'))+'</div>'+batchHistory()+'</section>'
 }
 
 function advancedSearchForm() {
@@ -231,7 +357,7 @@ function render(focus = '') {
     return
   }
   if (!model) return
-  const main = { overview, transactions:transactionPage, bills:billsPage, recurring:recurringPage, reports:reportsPage, sources:sourcesPage, alerts:alertsPage, installments:installmentsPage, accounts:accountsPage, closing:closingPage, cashflow:cashflowPage }[page()]()
+  const main = { overview, transactions:transactionPage, bills:billsPage, recurring:recurringPage, reports:reportsPage, sources:sourcesPage, alerts:alertsPage, installments:installmentsPage, accounts:accountsPage, closing:closingPage, cashflow:cashflowPage, 'balance-checks':balanceChecksPage, annual:annualPage }[page()]()
   app.innerHTML = navigation()+'<main id="main" class="workspace">'+header()+main+'</main>'
   if (focus) document.getElementById(focus)?.focus()
 }
@@ -326,7 +452,7 @@ function rulesPanel() {
 }
 
 function reportsPage() {
-  return '<div class="report-grid">'+budgetsPanel()+trendPanel()+rulesPanel()+'</div>'
+  return '<div class="overview-tools">'+link('annual','年度報表')+'</div><div class="report-grid">'+budgetsPanel()+trendPanel()+rulesPanel()+'</div>'
 }
 
 function budgetForm(category) {
@@ -414,7 +540,7 @@ function accountsPage() {
     pair.out.day+' · '+pair.into.day+'</small></span><strong>'+fullMoney(pair.out.amount,pair.out.currency)+'</strong>'+
     actionButton('unpair-transfer','解除配對',pair.id)+'</div>').join('')
   return '<div class="sources-page"><section class="panel main-panel"><div class="panel-head"><div><h2>帳戶餘額</h2><p>依期初餘額與已歸戶交易估算，信用卡消費請以實際扣款歸戶。</p></div>'+
-    link('cashflow','現金流與目標')+'</div>'+(cards||blank('wallet','尚未新增帳戶','建立帳戶後，可從交易明細指定歸屬。'))+
+    '<div class="section-actions">'+link('balance-checks','餘額核對')+link('cashflow','現金流與目標')+'</div></div>'+(cards||blank('wallet','尚未新增帳戶','建立帳戶後，可從交易明細指定歸屬。'))+
     '</section><section class="panel main-panel"><div class="panel-head"><div><h2>轉帳配對</h2><p>同幣別、同金額，日期相隔最多 3 天。</p></div>'+
     '<span class="minor-icon">'+icon('transactions',19)+'</span></div>'+
     (pending||blank('transactions','目前沒有待配對轉帳','將轉出與轉入歸到不同帳戶後即可配對。'))+
@@ -439,7 +565,7 @@ function accountForm(id='') {
     formInput('salaryDate','下次預計入帳日（選填）',futureSalary?.day||'','type="date" min="'+model.today+'"')+
     formInput('salaryAmount','預計入帳金額（選填）',fieldMoney(futureSalary?.amount,code),'inputmode="decimal" maxlength="24"')+
     '</div><p>可用期初日期當天第一筆交易之前的餘額。預計入帳只用在現金流預估。</p><div class="dialog-actions">'+
-    (account && !account.entries?actionButton('delete-account','移除帳戶',id):'')+submitLabel('儲存帳戶')+'</div></form>')
+    (account && !account.entries && !model.accounts.checks.some(check=>check.account===id)?actionButton('delete-account','移除帳戶',id):'')+submitLabel('儲存帳戶')+'</div></form>')
 }
 
 function assignAccountForm(id) {
@@ -467,7 +593,7 @@ function pairTransferForm(id) {
 
 const closeLabels={
   classification:['待分類交易','sources'], duplicate:['疑似重複交易','sources'], statement:['帳單明細待比對','sources'],
-  transfers:['未配對轉帳','accounts'], unassigned:['尚未歸戶交易','accounts'], bills:['有差額的帳單','bills']
+  transfers:['未配對轉帳','accounts'], unassigned:['尚未歸戶交易','accounts'], bills:['有差額的帳單','bills'], balanceChecks:['有差額的帳戶餘額','balance-checks']
 }
 
 function closingPage() {
@@ -863,6 +989,7 @@ async function mutate(path,payload,success) {
   const focused = document.activeElement
   try {
     model = await api(path,payload)
+    if (path==='/api/transaction-batch' && payload.action!=='undo') { batchMode=false; batchSelection.clear() }
     if (dialog.open) dialog.close()
     if (path==='/api/sync' && model.sources?.some(source=>source.error)) notify('同步遇到問題，請查看來源狀態')
     else if (path==='/api/retry' && model.sources?.some(source=>source.failures.some(item=>item.id===payload.id))) notify('這封通知仍無法解析')
@@ -880,7 +1007,7 @@ function shiftMonth(increment) {
   const [y,m] = month.split('-').map(Number)
   const date = new Date(Date.UTC(y,m-1+increment,1))
   const next = date.toISOString().slice(0,7)
-  if (next<=current()) { month=next; render(); app.querySelector('[data-action="'+(increment<0?'prev':'next')+'"]')?.focus() }
+  if (next<=current()) { month=next; batchSelection.clear(); render(); app.querySelector('[data-action="'+(increment<0?'prev':'next')+'"]')?.focus() }
 }
 document.addEventListener('click',event=>{
   const target = event.target.closest('[data-action]')
@@ -890,7 +1017,7 @@ document.addEventListener('click',event=>{
   if (action==='sync') mutate('/api/sync',{},'同步完成')
   if (action==='prev') shiftMonth(-1)
   if (action==='next') shiftMonth(1)
-  if (action==='filter') { filter=id; render(); app.querySelector('[data-action="filter"][data-id="'+id+'"]')?.focus() }
+  if (action==='filter') { filter=id; batchSelection.clear(); render(); app.querySelector('[data-action="filter"][data-id="'+id+'"]')?.focus() }
   if (action==='transaction') showTransaction(id)
   if (action==='bill') showBill(id)
   if (action==='new-transaction' || action==='edit-transaction') transactionForm(id)
@@ -903,7 +1030,25 @@ document.addEventListener('click',event=>{
   if (action==='delete-subscription') mutate('/api/subscription',{ id, action:'delete' },'已停止追蹤')
   if (action==='restore') restoreForm()
   if (action==='advanced-search') advancedSearchForm()
-  if (action==='clear-advanced') { advancedSearch=null; render() }
+  if (action==='clear-advanced') { advancedSearch=null; batchSelection.clear(); render() }
+  if (action==='batch-toggle') { batchMode=!batchMode; batchSelection.clear(); render() }
+  if (action==='batch-select-all') {
+    batchSelection.clear()
+    const entries=filterTransactions()
+    for (const entry of entries.slice(0,100)) batchSelection.add(entry.id)
+    for (const input of app.querySelectorAll('.batch-select')) input.checked=batchSelection.has(input.value)
+    updateBatchControls()
+    app.querySelector('[data-action="batch-select-all"]')?.focus()
+    if (entries.length>100) notify('已選取前 100 筆交易')
+  }
+  if (action==='batch-category' || action==='batch-account') batchForm(action.slice(6))
+  if (action==='batch-undo') dialogContent('撤銷批次操作？','<p>會還原本批次修改的欄位。若交易已有後續修改或重新配對，系統會保留目前的資料。</p><div class="dialog-actions">'+actionButton('confirm-batch-undo','確認撤銷',id,true)+'</div>')
+  if (action==='confirm-batch-undo') mutate('/api/transaction-batch',{ id,action:'undo' },'已撤銷批次操作')
+  if (action==='new-balance-check' || action==='edit-balance-check') balanceCheckForm(id)
+  if (action==='show-balance-check') showBalanceCheck(id)
+  if (action==='delete-balance-check') dialogContent('移除這筆餘額核對？','<p>會移除這筆實際餘額紀錄，帳簿交易和期初餘額會保留。</p><div class="dialog-actions">'+actionButton('confirm-balance-delete','確認移除',id,true)+'</div>')
+  if (action==='confirm-balance-delete') mutate('/api/balance-check',{ id,action:'delete' },'已移除餘額核對')
+  if (action==='annual-month') { month=id; location.hash='reports' }
   if (action==='import-csv') importForm()
   if (action==='map-csv') mappingForm(csvPreview?.mapping)
   if (action==='delete-csv-template') mutate('/api/csv-template',{ id,action:'delete' },'已移除欄位範本')
@@ -956,6 +1101,7 @@ document.addEventListener('submit',async event=>{
       return
     }
     advancedSearch=next
+    batchSelection.clear()
     dialog.close()
     render('search')
   }
@@ -966,6 +1112,8 @@ document.addEventListener('submit',async event=>{
     const [route,success]=simpleMutations[form.dataset.form]
     mutate(route,{ ...Object.fromEntries(fields),id:form.dataset.id },success)
   }
+  if (form.dataset.form==='transaction-batch') mutate('/api/transaction-batch',{ ...Object.fromEntries(fields),operation:form.dataset.operation,ids:[...batchSelection] },'已批次更新交易')
+  if (form.dataset.form==='balance-check') mutate('/api/balance-check',{ ...Object.fromEntries(fields),id:form.dataset.id },'已儲存餘額核對')
   if (form.dataset.form==='pair-transfer') mutate('/api/account-pair',{ out:form.dataset.id,into:fields.get('into') },'已配對轉帳')
   if (form.dataset.form==='monthly-close') mutate('/api/monthly-close',{ month,digest:model.monthlyCloses[month]?.digest||'',notes:fields.get('notes') },'已記錄本月結帳')
   if (form.dataset.form==='import-file') await previewImport(fields.get('csv'),form)
@@ -1001,6 +1149,16 @@ document.addEventListener('submit',async event=>{
   }
 })
 document.addEventListener('change',event=>{
+  if (event.target.classList.contains('batch-select')) {
+    const { value,checked }=event.target
+    if (checked && batchSelection.size>=100) { event.target.checked=false; notify('每批最多選取 100 筆'); return }
+    if (checked) batchSelection.add(value)
+    else batchSelection.delete(value)
+    updateBatchControls()
+  }
+  if (event.target.id==='balance-account') balanceCheckForm('',event.target.value)
+  if (event.target.id==='annual-year') { annualYear=event.target.value; render('annual-year') }
+  if (event.target.id==='annual-currency') { currency=event.target.value; render('annual-currency') }
   if (event.target.id==='csv-template') {
     const template=model.csvTemplates.find(item=>item.id===event.target.value)
     mappingForm(template?.mapping,template?.id)
@@ -1016,19 +1174,23 @@ document.addEventListener('change',event=>{
   if (event.target.id==='month') {
     const value=event.target.value
     if (/^\d{4}-\d{2}$/.test(value) && value<=current()) month=value
+    batchSelection.clear()
     render('month')
   }
-  if (event.target.id==='currency') { currency=event.target.value; render('currency') }
+  if (event.target.id==='currency') { currency=event.target.value; batchSelection.clear(); render('currency') }
 })
 document.addEventListener('input',event=>{
   if (event.target.id!=='search') return
   search=event.target.value
+  batchSelection.clear()
   const template=document.createElement('template')
   template.innerHTML=transactionPage()
-  for (const selector of ['#transaction-results','#result-count','#search-totals']) document.querySelector(selector).replaceWith(template.content.querySelector(selector))
+  for (const selector of ['#transaction-results','#result-count','#search-totals','#batch-controls']) document.querySelector(selector).replaceWith(template.content.querySelector(selector))
 })
 window.addEventListener('hashchange',()=>{
   if (dialog.open) dialog.close()
+  batchMode=false
+  batchSelection.clear()
   render()
   window.scrollTo(0,0)
   if (page()==='alerts') refreshDevice().catch(()=>{})

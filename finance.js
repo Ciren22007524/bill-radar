@@ -1,3 +1,4 @@
+import { annualSummary } from './public/reporting.js'
 import { categories, dateValue, money, normalizeRuleText, transactionKinds, zones } from './ledger.js'
 
 export class InputError extends Error {}
@@ -114,6 +115,13 @@ export function exportCsv(transactions,sources,filter={}) {
   ].map(row=>row.map(safeCell).join(',')).join('\r\n')+'\r\n'
 }
 
+export function annualCsv(reports,year,currency) {
+  const { months,totals }=annualSummary(reports,year,currency)
+  const row=(label,data)=>[label,currency,majorAmount(data.income,currency),majorAmount(data.expense,currency),majorAmount(data.balance,currency),data.count]
+  return '\uFEFF'+[['月份','幣別','收入','淨支出','收支結餘','收支筆數'],...months.map(month=>row(month.month,month)),row('全年合計',totals)]
+    .map(values=>values.join(',')).join('\r\n')+'\r\n'
+}
+
 function monthlyDate(month,day) {
   const [year,number]=month.split('-').map(Number)
   const max=new Date(Date.UTC(year,number,0)).getUTCDate()
@@ -216,7 +224,7 @@ export function monthlyReports(transactions,budgets = {}) {
 
 const rulePattern = /^rule-[a-f\d-]{36}$/
 const baseBackupFields = ['messages','manual','edits','decisions','classifications','statementDecisions','billPayments','subscriptions']
-const optionalBackupFields = ['budgets','categoryRules','importBatches','installments','accounts','accountAssignments','accountPairs','monthlyCloses','cashGoals','csvTemplates']
+const optionalBackupFields = ['budgets','categoryRules','importBatches','installments','accounts','accountAssignments','accountPairs','monthlyCloses','cashGoals','csvTemplates','balanceChecks']
 const backupFields = [...baseBackupFields,...optionalBackupFields]
 
 function validRule(rule,sourceIds) {
@@ -264,6 +272,9 @@ function validatesBackup(section,key,value,sourceIds) {
   if (section==='accounts') return accountPattern.test(key) && object(value) && typeof value.name==='string' && validTitle(value.name) &&
     ['bank','cash','wallet'].includes(value.type) && inCurrency(value.currency) && validDay(value.opened) && Number.isSafeInteger(value.opening) &&
     (value.salary===undefined || (object(value.salary) && validDay(value.salary.day) && validAmount(value.salary.amount)))
+  if (section==='balanceChecks') return /^balance-[a-f\d-]{36}$/.test(key) && object(value) &&
+    typeof value.account==='string' && accountPattern.test(value.account) && validDay(value.day) && Number.isSafeInteger(value.observed) &&
+    typeof value.notes==='string' && value.notes.length<=1000 && typeof value.updated==='string' && Number.isFinite(Date.parse(value.updated))
   if (section==='accountAssignments') return entryPattern.test(key) && object(value) && typeof value.account==='string' &&
     accountPattern.test(value.account) && ['in','out'].includes(value.direction)
   if (section==='accountPairs') return pairPattern.test(key) && object(value) && typeof value.out==='string' && typeof value.into==='string' &&

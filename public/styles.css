@@ -396,3 +396,25 @@ button.fixed-row:hover,button.statement-row:hover { background:#faf9ff }
 .pairing-row { grid-template-columns:minmax(0,1fr) auto auto }
 .pairing-row>.button { min-height:31px; padding:4px 7px; font-size:10px; }
 .editor textarea { font:inherit; width:100%; min-width:0; border:1px solid #dcdfeb; border-radius:8px; padding:8px; color:var(--ink); resize:vertical }
+
+.batch-controls { display:flex; align-items:center; flex-wrap:wrap; gap:7px; padding:8px; margin:8px 0; border-radius:8px; background:#f5f1ff; }
+.batch-controls strong { color:#5943a0; font-size:12px; margin-inline:3px auto }
+.batch-controls .button { min-height:31px; padding-inline:8px }
+.batch-row { display:grid; grid-template-columns:20px minmax(0,1fr); align-items:center; border-top:1px solid var(--line) }
+.batch-row .transaction-row { border-top:0 }
+.batch-select { justify-self:start; width:15px; height:15px; accent-color:var(--purple); margin:0; }
+.batch-history { border-top:1px solid var(--line); margin-top:13px; padding-top:9px }
+.batch-history summary { cursor:pointer; color:#6244cb; font-size:12px; font-weight:700; margin-bottom:6px }
+.annual-layout { display:grid; grid-template-columns:minmax(0,1.25fr) minmax(0,1fr); gap:16px; align-items:start }
+.annual-summary { grid-column:1/-1 }
+.annual-pickers { margin-bottom:10px }
+.annual-pickers label { display:flex; align-items:center; gap:6px; font-size:11px; color:var(--muted); }
+.annual-table { width:100%; table-layout:fixed; border-collapse:collapse; font-size:11px; text-align:right }
+.annual-table tr>* { padding:6px 4px; overflow-wrap:anywhere; }
+.annual-table tr>*:first-child { text-align:left; width:16%; }
+.annual-table thead th { color:var(--muted); white-space:nowrap }
+.annual-table tbody tr { border-top:1px solid var(--line) }
+.annual-month { color:#5e46c4; background:none; border:0; padding:5px 0; white-space:nowrap; font-weight:700 }
+.annual-month:hover { text-decoration:underline }
+.annual-category>strong { font-size:12px }
+@media (max-width:660px) { .annual-layout { grid-template-columns:minmax(0,1fr) } }

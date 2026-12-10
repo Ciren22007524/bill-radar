@@ -4,13 +4,15 @@ import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs'
 import { resolve, extname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { categories, ledger, localDate, putMessage, sortedRules, transactionKinds, zones } from './ledger.js'
-import { InputError, billCalendar, budgetInput, categoryRuleInput, createBackup, exportCsv, mergeBackup, monthlyReports, paymentStatuses, recurringSuggestions, recurringView, requireInput, subscriptionInput, transactionInput } from './finance.js'
+import { InputError, annualCsv, billCalendar, budgetInput, categoryRuleInput, createBackup, exportCsv, mergeBackup, monthlyReports, paymentStatuses, recurringSuggestions, recurringView, requireInput, subscriptionInput, transactionInput } from './finance.js'
 import { demoSources, seedDemo } from './demo.js'
 import { getProfile, syncSource, token } from './gmail.js'
 import { configurePush, deviceInput } from './push.js'
 import { csvMappingInput, describeCsv, financeAlerts, installmentInput, installmentsView, previewCsv } from './workspace-finance.js'
 
-import { accountInput, accountView, cashflowView, closeView, entryAliases, goalInput, monthPattern } from './accounts.js'
+import { accountInput, accountView, assignmentFor, balanceCheckInput, cashflowView, closeView, entryAliases, goalInput, monthPattern } from './accounts.js'
+
+import { addBatchRecord, applyBatch, undoBatch } from './transaction-workspace.js'
 
 const env = process.env
 const real = env.BILL_RADAR_MODE === 'gmail'
@@ -98,7 +100,7 @@ if (real && state.refresh) runSync().catch(error => console.error('Startup sync 
 const mode = real ? 'gmail' : 'demo'
 const importRequestLimit = 2 * 1024 * 1024
 const backupLimit = 32 * 1024 * 1024
-const assets = new Set(['/', '/app.js', '/styles.css', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png', '/sw.js'])
+const assets = new Set(['/', '/app.js', '/reporting.js', '/styles.css', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png', '/sw.js'])
 const mime = { '.js':'text/javascript', '.css':'text/css', '.svg':'image/svg+xml', '.png':'image/png', '.webmanifest':'application/manifest+json' }
 const hash = value => createHash('sha256').update(value).digest()
 const secure = config.origin?.startsWith('https:') ? '; Secure' : ''
@@ -287,7 +289,9 @@ function updateAccount(input,today) {
   if (input.id) requireInput(existing,'找不到要修改的帳戶')
   const view=ledger(state)
   const assigned=input.id?view.transactions.filter(entry=>entryAliases(entry).some(id=>state.accountAssignments?.[id]?.account===input.id)):[]
+  const checks=input.id?Object.values(state.balanceChecks || {}).filter(check=>check.account===input.id):[]
   if (input.action==='delete') {
+    requireInput(!checks.length,'請先移除帳戶的餘額核對紀錄')
     requireInput(existing && !assigned.length,'請先移除帳戶的交易歸屬')
     delete accounts[input.id]
     const accountAssignments=Object.fromEntries(Object.entries(state.accountAssignments || {}).filter(([,value])=>value.account!==input.id))
@@ -296,6 +300,7 @@ function updateAccount(input,today) {
   }
   const item=accountInput(input,today)
   requireInput(assigned.every(entry=>entry.day>=item.opened && entry.currency===item.currency),'期初日期或幣別與已歸戶交易不相容')
+  requireInput(checks.every(check=>check.day>=item.opened && existing.currency===item.currency),'期初日期或幣別與已有的餘額核對紀錄不相容')
   accounts[input.id || 'account-'+randomUUID()]=item
   persist({ accounts })
 }
@@ -307,14 +312,7 @@ function assignAccount(input,today) {
   const aliases=entryAliases(entry)
   const accountAssignments={ ...state.accountAssignments }
   const previous=accountView(view,state,today).assignments[input.id]
-  let next
-  if (input.account) {
-    const account=Object.hasOwn(state.accounts || {},input.account) && state.accounts[input.account]
-    requireInput(account && account.currency===entry.currency && entry.day>=account.opened && entry.day<=today,'帳戶幣別或期初日期與交易不相容')
-    const direction={ expense:'out',income:'in',refund:'in' }[entry.kind] || input.direction
-    requireInput(['out','in'].includes(direction),'請選擇轉出或轉入')
-    next={ account:input.account,direction }
-  }
+  const next=assignmentFor(state,entry,input,today)
   const changed=previous?.account!==next?.account || previous?.direction!==next?.direction
   const accountPairs=changed?Object.fromEntries(Object.entries(state.accountPairs || {}).filter(([,pair])=>!aliases.includes(pair.out) && !aliases.includes(pair.into))):state.accountPairs
   for (const id of aliases) delete accountAssignments[id]
@@ -334,6 +332,35 @@ function pairAccountTransfer(input,today) {
     accountPairs['pair-'+randomUUID()]={ out:input.out,into:input.into }
   }
   persist({ accountPairs })
+}
+
+function updateBalanceCheck(input,today) {
+  const balanceChecks={ ...state.balanceChecks }
+  const existing=input.id && Object.hasOwn(balanceChecks,input.id) && balanceChecks[input.id]
+  if (input.id) requireInput(existing,'找不到餘額核對紀錄')
+  if (input.action==='delete') {
+    requireInput(existing,'找不到要移除的餘額紀錄')
+    delete balanceChecks[input.id]
+  } else {
+    const accountId=existing?.account || input.account
+    const account=Object.hasOwn(state.accounts || {},accountId) && state.accounts[accountId]
+    const record=balanceCheckInput(input,account,today)
+    const duplicate=Object.entries(balanceChecks).find(([id,check])=>id!==input.id && check.account===accountId && check.day===record.day)
+    requireInput(!duplicate,'此帳戶在該日期已有核對紀錄，請編輯原紀錄')
+    balanceChecks[input.id || 'balance-'+randomUUID()]={ ...record,account:accountId,updated:new Date().toISOString() }
+  }
+  persist({ balanceChecks })
+}
+
+function updateBatch(input,today) {
+  const view=ledger(state)
+  if (input.action==='undo') {
+    persist(undoBatch(state,view,input.id))
+    return
+  }
+  const { fields,record }=applyBatch(state,view,input,today)
+  const batchOperations=addBatchRecord(state.batchOperations,'batch-'+randomUUID(),record)
+  persist({ ...fields,batchOperations })
 }
 
 function updateGoal(input) {
@@ -445,8 +472,11 @@ function snapshot() {
     id,name:batch.name,created:batch.created,count:batch.ids.length,undone:batch.undone,
     active:batch.ids.filter(key=>state.manual?.[key]?.importId===id).length
   })).sort((a,b)=>b.created.localeCompare(a.created))
+  const batchOperations=Object.entries(state.batchOperations || {}).reverse().map(([id,batch])=>({
+    id,operation:batch.operation,created:batch.created,count:Object.keys(batch.anchors).length,undone:batch.undone
+  }))
   return {
-    ...view, reports, sources, importBatches, accounts, monthlyCloses,csvTemplates,
+    ...view, reports, sources, importBatches, accounts, monthlyCloses,csvTemplates,batchOperations,
     cashflow:cashflowView(view,accounts,installments,state.cashGoals,today),installments, pushKey:push?.publicKey || null, alerts:alertsView(today,view,reports,sources),
     categoryRules:sortedRules(state.categoryRules), ...recurringView(view.transactions,state.subscriptions,today), currencies:Object.keys(zones), categories,
     demo:!real, connected:!real || Boolean(state.refresh), today
@@ -515,6 +545,13 @@ const server = createServer(async (request,response) => {
         requireInput((!month || /^\d{4}-(0[1-9]|1[0-2])$/.test(month)) && (!currency || Object.hasOwn(zones,currency)),'月份或幣別無效')
         return download(response,'bill-radar'+(month?'-'+month:'')+'.csv','text/csv',exportCsv(ledger(state).transactions,state.sources,{ month,currency }))
       }
+      if (request.method === 'GET' && path === '/api/annual.csv') {
+        const year=url.searchParams.get('year'), currency=url.searchParams.get('currency')
+        requireInput(typeof year==='string' && /^[1-9]\d{3}$/.test(year) && year<=localDate().slice(0,4) &&
+          typeof currency==='string' && Object.hasOwn(zones,currency),'請選擇有效的年度與幣別')
+        const reports=monthlyReports(ledger(state).transactions,state.budgets)
+        return download(response,'bill-radar-'+year+'-'+currency+'-annual.csv','text/csv',annualCsv(reports,year,currency))
+      }
       if (request.method === 'GET' && path === '/api/reminder.ics') {
         const bill=currentLedger(localDate()).bills.find(item=>item.key===url.searchParams.get('bill'))
         requireInput(bill && ['pending','soon'].includes(bill.paymentStatus.state),'這期帳單目前沒有可下載的提醒')
@@ -553,6 +590,10 @@ const server = createServer(async (request,response) => {
         updateBudget(input,localDate())
       } else if (path === '/api/account') {
         updateAccount(input,localDate())
+      } else if (path === '/api/balance-check') {
+        updateBalanceCheck(input,localDate())
+      } else if (path === '/api/transaction-batch') {
+        updateBatch(input,localDate())
       } else if (path === '/api/account-assignment') {
         assignAccount(input,localDate())
       } else if (path === '/api/account-pair') {
