@@ -86,7 +86,9 @@ export function sortedRules(rules = {}) {
 }
 
 const merchant = title => title.toLowerCase().replace(/[\s\p{P}]/gu, '')
-const crossSource = (a,b) => a.source !== b.source && !a.statement && !b.statement && a.payment !== '錢包餘額' && b.payment !== '錢包餘額'
+const isLocalSource = source => ['manual','csv'].includes(source)
+const crossSource = (a,b) => a.source !== b.source && !(isLocalSource(a.source) && isLocalSource(b.source)) &&
+  !a.statement && !b.statement && a.payment !== '錢包餘額' && b.payment !== '錢包餘額'
 const exact = (a,b) => compatible(a,b) && a.reference && a.reference === b.reference
 const similar = (a,b) => compatible(a,b) && merchant(a.title) === merchant(b.title) &&
   (a.time !== null && b.time !== null ? Math.abs(a.time-b.time) <= 5 * 60_000 : a.day === b.day)
@@ -114,7 +116,7 @@ export function ledger(state) {
   }
 
   for (const [id,entry] of Object.entries(state.manual || {})) {
-    entries.push({ ...entry, id, mail:'', source:'manual', statement:false, time:null, payment:'', reference:'', original:'' })
+    entries.push({ ...entry, id, mail:'', source:entry.importId?'csv':'manual', statement:false, time:null, payment:'', reference:'', original:'' })
   }
 
   const notices = entries.filter(entry => !entry.statement)
@@ -128,7 +130,7 @@ export function ledger(state) {
   const merge = (a,b) => {
     const left = groups.get(a.id), right = groups.get(b.id)
     if (!left || !right) return
-    const bankFirst = a.source === 'manual' || (b.source !== 'manual' && a.card && b.card && state.sources.find(source => source.id === b.source)?.type === 'bank')
+    const bankFirst = isLocalSource(a.source) || (!isLocalSource(b.source) && a.card && b.card && state.sources.find(source => source.id === b.source)?.type === 'bank')
     const key = bankFirst ? b.id : a.id
     groups.delete(a.id)
     groups.delete(b.id)
@@ -203,9 +205,9 @@ export function ledger(state) {
       flagged:group.some(item => flagged.has(item.id))
     }
     if (entry.kind === 'unclassified' && state.classifications?.[entry.id]) entry.kind = state.classifications[entry.id]
-    if (entry.source !== 'manual' && ['expense','refund'].includes(entry.kind)) {
+    if (!isLocalSource(entry.source) && ['expense','refund'].includes(entry.kind)) {
       const rule = rules.find(item=>group.some(evidence=>{
-        if (evidence.source==='manual' || (item.source && item.source!==evidence.source)) return false
+        if (isLocalSource(evidence.source) || (item.source && item.source!==evidence.source)) return false
         const text=normalizeRuleText(evidence.title)
         return item.mode==='exact' ? text===item.matchText : text.includes(item.matchText)
       }))
@@ -248,7 +250,7 @@ export function ledger(state) {
       net, difference:bill.amount-net,
       rows:rows.map(row => ({ id:row.id, day:row.day, title:row.title, kind:row.kind, amount:row.amount, type:row.statementType || '', transactionId:linked.get(row.id), status:!linked.has(row.id) ? 'review' : linked.get(row.id) === row.id ? 'backfilled' : 'matched' })),
       unmatched:bill.start ? transactions.filter(entry => entry.day >= bill.start && entry.day <= bill.end && entry.currency === bill.currency &&
-        entry.card === bill.card && ['expense','refund'].includes(entry.kind) && entry.evidence.some(item => !item.statement && (item.source === bill.source || item.source === 'manual')) &&
+        entry.card === bill.card && ['expense','refund'].includes(entry.kind) && entry.evidence.some(item => !item.statement && (item.source === bill.source || isLocalSource(item.source))) &&
         !entry.evidence.some(item => item.statement && item.id === bill.mail)).map(({ id, day, title, amount, kind }) => ({ id,day,title,amount,kind })) : []
     }
   }

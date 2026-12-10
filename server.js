@@ -7,16 +7,19 @@ import { categories, ledger, localDate, putMessage, sortedRules, transactionKind
 import { InputError, billCalendar, budgetInput, categoryRuleInput, createBackup, exportCsv, mergeBackup, monthlyReports, paymentStatuses, recurringSuggestions, recurringView, requireInput, subscriptionInput, transactionInput } from './finance.js'
 import { demoSources, seedDemo } from './demo.js'
 import { getProfile, syncSource, token } from './gmail.js'
+import { configurePush, deviceInput } from './push.js'
+import { financeAlerts, installmentInput, installmentsView, previewCsv } from './workspace-finance.js'
 
 const env = process.env
 const real = env.BILL_RADAR_MODE === 'gmail'
 const config = { clientId:env.GOOGLE_CLIENT_ID, clientSecret:env.GOOGLE_CLIENT_SECRET, owner:env.BILL_RADAR_OWNER?.toLowerCase(), origin:env.BILL_RADAR_ORIGIN }
+const push=configurePush(env,real && config.origin?.startsWith('https:'))
 let configured = demoSources
 if (real) {
   if (Object.values(config).some(value => !value) || new URL(config.origin).origin !== config.origin) throw new Error('Set Google OAuth, owner and canonical app origin in the deployment environment.')
   if (!config.origin.startsWith('https://') && !/^http:\/\/localhost(?::\d+)?$/.test(config.origin)) throw new Error('Gmail mode requires an HTTPS origin.')
   configured = JSON.parse(readFileSync(env.BILL_RADAR_SOURCES || './sources.json','utf8'))
-  if (!Array.isArray(configured) || configured.length !== 2 || !['bank','wallet'].every(type => configured.filter(source => source.type === type).length === 1) || new Set(configured.map(source => source.id)).size !== 2 || configured.some(source => !/^[a-z0-9_-]+$/i.test(source.id) || source.id === 'manual' || !source.name || !source.senders?.length || !source.subjects?.length || source.senders.some(sender => !/^[^\s{}"]+@[^\s{}"]+\.[^\s{}"]+$/.test(sender)))) throw new Error('Configure one bank and one wallet with unique source IDs, sender allowlists, and subject phrases.')
+  if (!Array.isArray(configured) || configured.length !== 2 || !['bank','wallet'].every(type => configured.filter(source => source.type === type).length === 1) || new Set(configured.map(source => source.id)).size !== 2 || configured.some(source => !/^[a-z0-9_-]+$/i.test(source.id) || ['manual','csv'].includes(source.id) || !source.name || !source.senders?.length || !source.subjects?.length || source.senders.some(sender => !/^[^\s{}"]+@[^\s{}"]+\.[^\s{}"]+$/.test(sender)))) throw new Error('Configure one bank and one wallet with unique source IDs, sender allowlists, and subject phrases.')
   configured.forEach(source => { source.senders = source.senders.map(sender => sender.toLowerCase()) })
 }
 const adapters = new Map()
@@ -43,6 +46,13 @@ const save = (record=state) => {
 if (!real && state.demoRevision !== 3) { seedDemo(state); save() }
 if (real) save()
 let pending
+function markSyncError(source,error,started) {
+  source.error=error.message
+  source.attempt=started
+  source.errorStreak=(source.errorStreak || 0)+1
+  source.issueSince ||= started
+}
+
 async function runSync() {
   if (pending) return pending
   pending = (async () => {
@@ -54,7 +64,7 @@ async function runSync() {
         access = (await token(config,{ grant_type:'refresh_token', refresh_token:state.refresh })).access_token
         if (!access) throw new Error('Gmail 授權失效')
       } catch (error) {
-        for (const source of state.sources) { source.error = error.message; source.attempt = started }
+        for (const source of state.sources) markSyncError(source,error,started)
         save()
         return
       }
@@ -64,7 +74,9 @@ async function runSync() {
           await syncSource(source,access,receive)
           source.lastSync = started
           delete source.error
-        } catch (error) { source.error = error.message }
+          delete source.errorStreak
+          delete source.issueSince
+        } catch (error) { markSyncError(source,error,started) }
         save()
       }
     } else {
@@ -82,6 +94,7 @@ syncTimer.unref()
 if (real && state.refresh) runSync().catch(error => console.error('Startup sync failed:',error.message))
 
 const mode = real ? 'gmail' : 'demo'
+const importRequestLimit = 2 * 1024 * 1024
 const backupLimit = 32 * 1024 * 1024
 const assets = new Set(['/', '/app.js', '/styles.css', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png', '/sw.js'])
 const mime = { '.js':'text/javascript', '.css':'text/css', '.svg':'image/svg+xml', '.png':'image/png', '.webmanifest':'application/manifest+json' }
@@ -135,10 +148,11 @@ function updateTransaction(input,today) {
   }
   const entry=ledger(state).transactions.find(item=>item.id===input.id)
   requireInput(entry,'找不到要修改的交易')
+  const editable=['manual','csv'].includes(entry.source)
   const edits={ ...state.edits }
   for (const item of entry.evidence) delete edits[item.entryId]
   if (input.action==='delete') {
-    requireInput(entry.source==='manual','只有手動補登的交易可以刪除')
+    requireInput(editable,'只有手動補登或 CSV 匯入的交易可以刪除')
     const manual={ ...state.manual }
     delete manual[entry.id]
     persist({ manual,edits })
@@ -146,9 +160,10 @@ function updateTransaction(input,today) {
     requireInput(entry.correction,'這筆交易沒有手動更正')
     persist({ edits })
   } else {
-    const fields = transactionInput(input,today,entry.source!=='manual' && (entry.kind==='unclassified' || entry.correction?.kind==='unclassified') ? transactionKinds : undefined)
-    if (entry.source==='manual') {
-      persist({ manual:{ ...state.manual,[entry.id]:fields },edits })
+    const fields = transactionInput(input,today,(entry.kind==='unclassified' || entry.correction?.kind==='unclassified') ? transactionKinds : undefined)
+    if (editable) {
+      const importId=state.manual[entry.id]?.importId
+      persist({ manual:{ ...state.manual,[entry.id]:{ ...fields,...(importId?{ importId }:{}) } },edits })
     } else {
       const patch = Object.fromEntries(Object.entries(fields).filter(([key,value])=>value!==(entry.correction?.[key] ?? entry[key]) || (key==='category' && Object.hasOwn(entry.correction || {},key))))
       if (Object.keys(patch).length) edits[entry.id]={ updated:new Date().toISOString(), fields:patch }
@@ -206,16 +221,125 @@ function updateCategoryRule(input) {
   persist({ categoryRules })
 }
 
+
+function importCsv(input) {
+  requireInput(typeof input.attempt==='string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(input.attempt),'請先預覽 CSV')
+  const id='import-'+input.attempt
+  const receipt=hash(JSON.stringify([input.version,input.lines])).toString('hex')
+  const previous=state.importBatches?.[id]
+  if (previous) {
+    requireInput(!previous.undone && receipt===previous.receipt,'此預覽已使用，請重新預覽')
+    return previous.ids.length
+  }
+  const preview=previewCsv(input.csv,ledger(state).transactions,localDate())
+  requireInput(input.version===preview.version,'資料在預覽後已變動，請重新預覽')
+  requireInput(Array.isArray(input.lines) && input.lines.length && new Set(input.lines).size===input.lines.length,'請選取要匯入的資料列')
+  const byLine=new Map(preview.rows.map(row=>[row.line,row]))
+  const selected=input.lines.map(line=>byLine.get(line))
+  requireInput(selected.every(row=>row?.entry),'無法匯入未通過驗證的資料列')
+  const name=typeof input.name==='string'?input.name.trim().slice(0,120):''
+  const manual={ ...state.manual }
+  const ids=selected.map(row=>{
+    const entryId='manual-'+randomUUID()
+    manual[entryId]={ ...row.entry,importId:id }
+    return entryId
+  })
+  persist({ manual, importBatches:{ ...state.importBatches,[id]:{ name:name || '交易 CSV',created:new Date().toISOString(),ids,undone:false,receipt } } })
+  return ids.length
+}
+
+function undoImport(id) {
+  const batch=Object.hasOwn(state.importBatches || {},id) && state.importBatches[id]
+  requireInput(batch && !batch.undone,'找不到可撤銷的匯入批次')
+  const manual={ ...state.manual }
+  const edits={ ...state.edits }
+  const decisions={ ...state.decisions }
+  const removed=new Set(batch.ids.filter(key=>manual[key]?.importId===id))
+  for (const key of removed) { delete manual[key]; delete edits[key] }
+  for (const key of Object.keys(decisions)) if (key.split('|').some(entryId=>removed.has(entryId))) delete decisions[key]
+  const statementDecisions=Object.fromEntries(Object.entries(state.statementDecisions || {}).filter(([,value])=>!removed.has(value)))
+  persist({ manual,edits,decisions,statementDecisions,importBatches:{ ...state.importBatches,[id]:{ ...batch,undone:true } } })
+  return removed.size
+}
+
+function updateInstallment(input) {
+  const installments={ ...state.installments }
+  if (input.id) requireInput(Object.hasOwn(installments,input.id),'找不到要修改的分期')
+  if (input.action==='delete') {
+    requireInput(input.id,'找不到要移除的分期')
+    delete installments[input.id]
+  } else installments[input.id || 'installment-'+randomUUID()]=installmentInput(input)
+  persist({ installments })
+}
+
+function sourceViews() {
+  return state.sources.map(({ id,name,initial,type,cardName,coverage,lastSync,error,attempt,errorStreak,issueSince }) => ({
+    id,name,initial,type,cardName,coverage,lastSync,error,attempt,errorStreak,issueSince,
+    failures:Object.values(state.messages).filter(entry => entry.source === id && entry.status === 'error').map(({ id,subject,error }) => ({ id,subject,error }))
+  }))
+}
+
+function alertsView(today=localDate(),view=currentLedger(today),reports=monthlyReports(view.transactions,state.budgets),sources=sourceViews()) {
+  return financeAlerts({ ...view,reports,sources,today })
+}
+
+function updatePushDevice(input) {
+  requireInput(push,'此部署尚未設定裝置推播')
+  const remove=input.action==='remove'
+  const { id,subscription }=deviceInput(input.subscription,remove)
+  const pushDevices={ ...state.pushDevices }
+  if (remove) delete pushDevices[id]
+  else {
+    requireInput(pushDevices[id] || Object.keys(pushDevices).length<8,'已達 8 部推播裝置上限')
+    pushDevices[id]={ subscription,seen:pushDevices[id]?.seen || [] }
+  }
+  persist({ pushDevices })
+}
+
+let pushWorking=false
+async function deliverAlerts() {
+  if (!push || !state.refresh || pushWorking || !Object.keys(state.pushDevices || {}).length) return
+  pushWorking=true
+  try {
+    const ids=alertsView().map(alert=>alert.id)
+    for (const [id,device] of Object.entries(state.pushDevices)) {
+      const fresh=ids.filter(key=>!device.seen.includes(key))
+      if (!fresh.length) continue
+      let next
+      try {
+        await push.send(device.subscription)
+        next={ ...device,seen:[...device.seen,...fresh].slice(-500) }
+      } catch (error) {
+        if (![404,410].includes(error.statusCode)) {
+          console.warn('Device push attempt failed:',error.statusCode || error.code || 'network error')
+          continue
+        }
+      }
+      // A user may remove or replace this device while a send is in flight.
+      if (state.pushDevices[id]!==device) continue
+      const pushDevices={ ...state.pushDevices }
+      if (next) pushDevices[id]=next
+      else delete pushDevices[id]
+      persist({ pushDevices })
+    }
+  } finally { pushWorking=false }
+}
+if (push) setInterval(()=>deliverAlerts().catch(error=>console.error('Device push failed:',error.message)),60_000).unref()
+
 function snapshot() {
   const today = localDate()
   const view = currentLedger(today)
+  const reports=monthlyReports(view.transactions,state.budgets)
+  const sources=sourceViews()
+  const importBatches=Object.entries(state.importBatches || {}).map(([id,batch])=>({
+    id,name:batch.name,created:batch.created,count:batch.ids.length,undone:batch.undone,
+    active:batch.ids.filter(key=>state.manual?.[key]?.importId===id).length
+  })).sort((a,b)=>b.created.localeCompare(a.created))
   return {
-    ...view, reports:monthlyReports(view.transactions,state.budgets), categoryRules:sortedRules(state.categoryRules), ...recurringView(view.transactions,state.subscriptions,today), currencies:Object.keys(zones), categories,
-    demo:!real, connected:!real || Boolean(state.refresh), today,
-    sources:state.sources.map(({ id,name,initial,type,cardName,coverage,lastSync,error,attempt }) => ({
-      id,name,initial,type,cardName,coverage,lastSync,error,attempt,
-      failures:Object.values(state.messages).filter(entry => entry.source === id && entry.status === 'error').map(({ id,subject,error }) => ({ id,subject,error }))
-    }))
+    ...view, reports, sources, importBatches,
+    installments:installmentsView(state.installments,today), pushKey:push?.publicKey || null, alerts:alertsView(today,view,reports,sources),
+    categoryRules:sortedRules(state.categoryRules), ...recurringView(view.transactions,state.subscriptions,today), currencies:Object.keys(zones), categories,
+    demo:!real, connected:!real || Boolean(state.refresh), today
   }
 }
 
@@ -268,6 +392,10 @@ const server = createServer(async (request,response) => {
     if (path.startsWith('/api/')) {
       if (!authorized) return data(response,{ login:true },401)
       if (request.method === 'GET' && path === '/api/dashboard') return data(response,snapshot())
+      if (request.method === 'GET' && path === '/api/alerts') return data(response,{ alerts:alertsView() })
+      if (request.method === 'GET' && path === '/api/import-template.csv') {
+        return download(response,'bill-radar-import-template.csv','text/csv','\uFEFF交易日期,交易說明,類型,分類,金額,幣別,卡片末四碼\r\n')
+      }
       if (request.method === 'GET' && path === '/api/backup') {
         return download(response,'bill-radar-backup-'+localDate()+'.json','application/json',JSON.stringify(createBackup(state,mode)))
       }
@@ -285,7 +413,17 @@ const server = createServer(async (request,response) => {
       }
       if (request.method !== 'POST') return data(response,{ error:'找不到此功能' },404)
       if (request.headers['sec-fetch-site'] === 'cross-site' || (real && request.headers.origin !== config.origin) || !request.headers['content-type']?.startsWith('application/json')) return data(response,{ error:'要求無效' },403)
-      const input = await readInput(request,path==='/api/restore'?backupLimit:8192)
+      const limit=path==='/api/restore'?backupLimit:path.startsWith('/api/import/')?importRequestLimit:8192
+      const input = await readInput(request,limit)
+      if (path === '/api/import/preview') return data(response,{ ...previewCsv(input.csv,ledger(state).transactions,localDate()),attempt:randomUUID() })
+      if (path === '/api/import/commit') {
+        const added=importCsv(input)
+        return data(response,{ ...snapshot(),importResult:{ added } })
+      }
+      if (path === '/api/import/undo') {
+        const removed=undoImport(input.id)
+        return data(response,{ ...snapshot(),importResult:{ removed } })
+      }
       if (path === '/api/restore') {
         requireInput(input.confirm === true,'請確認要合併還原備份')
         if (pending) return data(response,{ error:'同步進行中，請稍後再還原' },409)
@@ -296,6 +434,10 @@ const server = createServer(async (request,response) => {
         updateTransaction(input,localDate())
       } else if (path === '/api/bill-payment') {
         updateBill(input,localDate())
+      } else if (path === '/api/push') {
+        updatePushDevice(input)
+      } else if (path === '/api/installment') {
+        updateInstallment(input)
       } else if (path === '/api/budget') {
         updateBudget(input,localDate())
       } else if (path === '/api/category-rule') {

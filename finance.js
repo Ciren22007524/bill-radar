@@ -99,6 +99,7 @@ function majorAmount(amount,code) {
 export function exportCsv(transactions,sources,filter={}) {
   const sourceNames = new Map(sources.map(source=>[source.id,source.name]))
   sourceNames.set('manual','手動補登')
+  sourceNames.set('csv','CSV 匯入')
   const safeCell = value => {
     let text=String(value ?? '')
     if (typeof value === 'string' && /^[\s\uFEFF]*[=+\-@\t\r\n]/.test(text)) text="'"+text
@@ -215,7 +216,7 @@ export function monthlyReports(transactions,budgets = {}) {
 
 const rulePattern = /^rule-[a-f\d-]{36}$/
 const baseBackupFields = ['messages','manual','edits','decisions','classifications','statementDecisions','billPayments','subscriptions']
-const optionalBackupFields = ['budgets','categoryRules']
+const optionalBackupFields = ['budgets','categoryRules','importBatches','installments']
 const backupFields = [...baseBackupFields,...optionalBackupFields]
 
 function validRule(rule,sourceIds) {
@@ -235,6 +236,8 @@ export function categoryRuleInput(input,sourceIds,created) {
 }
 
 const mailPattern = /^(?:demo|gmail)-[\w-]+$/
+const importPattern = /^import-[a-f\d-]{36}$/
+const installmentPattern = /^installment-[a-f\d-]{36}$/
 const subscriptionPattern = /^subscription-[a-f\d-]{36}$/
 const validAmount = (value, allowZero=false) => Number.isSafeInteger(value) && value>=(allowZero?0:1)
 const validDay = value => { try { return datePattern.test(value) && normalizedDay(value) === value } catch { return false } }
@@ -266,7 +269,17 @@ function validatesBackup(section,key,value,sourceIds) {
       typeof value.subject === 'string' && typeof value.body === 'string' &&
       (value.status==='ok' ? validParsed(value.parsed) : value.status==='error' && typeof value.error === 'string')
   }
-  if (section==='manual') return manualPattern.test(key) && validFields(value)
+  if (section==='manual') return manualPattern.test(key) && validFields(value) &&
+    (value.importId===undefined || typeof value.importId==='string' && importPattern.test(value.importId))
+  if (section==='importBatches') return importPattern.test(key) && object(value) &&
+    typeof value.created==='string' && Number.isFinite(Date.parse(value.created)) &&
+    typeof value.name==='string' && validTitle(value.name) && Array.isArray(value.ids) && value.ids.length<=400 &&
+    value.ids.every(id=>typeof id==='string' && manualPattern.test(id)) && typeof value.undone==='boolean' && (value.receipt===undefined || typeof value.receipt==='string' && /^[a-f\d]{64}$/.test(value.receipt))
+  if (section==='installments') return installmentPattern.test(key) && object(value) && typeof value.title==='string' &&
+    validTitle(value.title) && inCurrency(value.currency) && validCard(value.card) && typeof value.start==='string' &&
+    /^[1-9]\d{3}-/.test(value.start) && periodPattern.test(value.start) && value.start<'9990-01' &&
+    Number.isInteger(value.periods) && value.periods>=1 && value.periods<=120 && validAmount(value.amount) &&
+    Number.isSafeInteger(value.amount*value.periods)
   if (section==='edits') {
     const accepted = {
       title:value=>typeof value==='string' && validTitle(value),
@@ -317,5 +330,12 @@ export function mergeBackup(state,backup,mode) {
     additions[section]=Object.fromEntries(incoming)
   }
   const combined=Object.fromEntries(backupFields.map(field=>[field,{ ...state[field], ...additions[field] }]))
+  for (const [id,row] of Object.entries(additions.manual)) {
+    if (combined.importBatches[row.importId]?.undone) {
+      delete combined.manual[id]
+      added--
+      retained++
+    }
+  }
   return { combined, added, retained }
 }

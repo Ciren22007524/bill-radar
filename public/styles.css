@@ -361,3 +361,26 @@ button.fixed-row:hover,button.statement-row:hover { background:#faf9ff }
 .rule-row { grid-template-columns:37px minmax(0,1fr) auto auto }
 @media (max-width:1000px) { .report-grid { grid-template-columns:minmax(0,1fr) minmax(0,1fr) } }
 @media (max-width:640px) { .report-grid { grid-template-columns:minmax(0,1fr) } }
+
+.alert-shortcut { position:relative; gap:4px; color:#6043d0; min-width:39px; padding-inline:8px }
+.alert-shortcut span { color:#fff; background:#6b50e0; border-radius:10px; font-size:9px; padding:1px 4px; }
+.search-totals { margin:9px 0; display:flex; flex-wrap:wrap; gap:6px }
+.search-totals div { display:flex; flex-wrap:wrap; gap:3px 7px; align-items:center; padding:6px 8px; background:#f2efff; border-radius:7px; color:#514489; }
+.search-totals dt { font-size:10px; font-weight:750; }
+.search-totals dd { margin:0; font-size:11px; }
+.import-history-row { grid-template-columns:minmax(0,1fr) auto }
+.import-preview-list { max-height: min(47vh,400px); overflow:auto; padding:0 4px; border:1px solid var(--line); border-radius:8px }
+.editor .import-preview-row { display:grid; grid-template-columns:16px minmax(0,1fr) auto; align-items:center; gap:7px; padding:8px 4px; min-height:42px; border-bottom:1px solid var(--line) }
+.editor .import-preview-row:last-child { border-bottom:0 }
+.editor .import-preview-row strong,.editor .import-preview-row small { display:block; overflow-wrap:anywhere; }
+.editor .import-preview-row small { margin-top:2px; font-size:10px; color:var(--muted) }
+.editor .import-preview-row.invalid { color:#9c4039 }
+.forecast-row,.alert-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:10px; padding:9px 0; border-top:1px solid var(--line); font-size:12px }
+.forecast-row span { display:grid; justify-items:end; gap:3px }
+.forecast-row small,.alert-row small,.device-controls p { color:var(--muted); font-size:11px; }
+.alert-row { grid-template-columns:37px minmax(0,1fr) auto; }
+.alert-row strong,.alert-row small { display:block }
+.alert-row small { margin-top:2px }
+.alert-row:hover { background:#faf9ff }
+.device-controls { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-top:12px; padding:12px; background:#f7f7fb; border-radius:9px; font-size:12px }
+.device-controls p { margin-top:3px }
