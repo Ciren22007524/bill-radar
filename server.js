@@ -8,7 +8,9 @@ import { InputError, billCalendar, budgetInput, categoryRuleInput, createBackup,
 import { demoSources, seedDemo } from './demo.js'
 import { getProfile, syncSource, token } from './gmail.js'
 import { configurePush, deviceInput } from './push.js'
-import { financeAlerts, installmentInput, installmentsView, previewCsv } from './workspace-finance.js'
+import { csvMappingInput, describeCsv, financeAlerts, installmentInput, installmentsView, previewCsv } from './workspace-finance.js'
+
+import { accountInput, accountView, cashflowView, closeView, entryAliases, goalInput, monthPattern } from './accounts.js'
 
 const env = process.env
 const real = env.BILL_RADAR_MODE === 'gmail'
@@ -139,6 +141,13 @@ function persist(fields) {
   state = next
 }
 
+function detachAccounts(ids) {
+  return {
+    accountAssignments:Object.fromEntries(Object.entries(state.accountAssignments || {}).filter(([id])=>!ids.has(id))),
+    accountPairs:Object.fromEntries(Object.entries(state.accountPairs || {}).filter(([,pair])=>!ids.has(pair.out) && !ids.has(pair.into)))
+  }
+}
+
 function updateTransaction(input,today) {
   if (!input.id) {
     const fields = transactionInput(input,today)
@@ -155,7 +164,7 @@ function updateTransaction(input,today) {
     requireInput(editable,'只有手動補登或 CSV 匯入的交易可以刪除')
     const manual={ ...state.manual }
     delete manual[entry.id]
-    persist({ manual,edits })
+    persist({ manual,edits,...detachAccounts(new Set([entry.id])) })
   } else if (input.action==='reset') {
     requireInput(entry.correction,'這筆交易沒有手動更正')
     persist({ edits })
@@ -231,7 +240,7 @@ function importCsv(input) {
     requireInput(!previous.undone && receipt===previous.receipt,'此預覽已使用，請重新預覽')
     return previous.ids.length
   }
-  const preview=previewCsv(input.csv,ledger(state).transactions,localDate())
+  const preview=previewCsv(input.csv,ledger(state).transactions,localDate(),input.mapping)
   requireInput(input.version===preview.version,'資料在預覽後已變動，請重新預覽')
   requireInput(Array.isArray(input.lines) && input.lines.length && new Set(input.lines).size===input.lines.length,'請選取要匯入的資料列')
   const byLine=new Map(preview.rows.map(row=>[row.line,row]))
@@ -258,7 +267,7 @@ function undoImport(id) {
   for (const key of removed) { delete manual[key]; delete edits[key] }
   for (const key of Object.keys(decisions)) if (key.split('|').some(entryId=>removed.has(entryId))) delete decisions[key]
   const statementDecisions=Object.fromEntries(Object.entries(state.statementDecisions || {}).filter(([,value])=>!removed.has(value)))
-  persist({ manual,edits,decisions,statementDecisions,importBatches:{ ...state.importBatches,[id]:{ ...batch,undone:true } } })
+  persist({ manual,edits,decisions,statementDecisions,...detachAccounts(removed),importBatches:{ ...state.importBatches,[id]:{ ...batch,undone:true } } })
   return removed.size
 }
 
@@ -270,6 +279,103 @@ function updateInstallment(input) {
     delete installments[input.id]
   } else installments[input.id || 'installment-'+randomUUID()]=installmentInput(input)
   persist({ installments })
+}
+
+function updateAccount(input,today) {
+  const accounts={ ...state.accounts }
+  const existing=input.id && Object.hasOwn(accounts,input.id) && accounts[input.id]
+  if (input.id) requireInput(existing,'找不到要修改的帳戶')
+  const view=ledger(state)
+  const assigned=input.id?view.transactions.filter(entry=>entryAliases(entry).some(id=>state.accountAssignments?.[id]?.account===input.id)):[]
+  if (input.action==='delete') {
+    requireInput(existing && !assigned.length,'請先移除帳戶的交易歸屬')
+    delete accounts[input.id]
+    const accountAssignments=Object.fromEntries(Object.entries(state.accountAssignments || {}).filter(([,value])=>value.account!==input.id))
+    persist({ accounts,accountAssignments })
+    return
+  }
+  const item=accountInput(input,today)
+  requireInput(assigned.every(entry=>entry.day>=item.opened && entry.currency===item.currency),'期初日期或幣別與已歸戶交易不相容')
+  accounts[input.id || 'account-'+randomUUID()]=item
+  persist({ accounts })
+}
+
+function assignAccount(input,today) {
+  const view=ledger(state)
+  const entry=view.transactions.find(item=>item.id===input.id)
+  requireInput(entry && entry.kind!=='unclassified','請先確認交易類型或重新載入交易')
+  const aliases=entryAliases(entry)
+  const accountAssignments={ ...state.accountAssignments }
+  const previous=accountView(view,state,today).assignments[input.id]
+  let next
+  if (input.account) {
+    const account=Object.hasOwn(state.accounts || {},input.account) && state.accounts[input.account]
+    requireInput(account && account.currency===entry.currency && entry.day>=account.opened && entry.day<=today,'帳戶幣別或期初日期與交易不相容')
+    const direction={ expense:'out',income:'in',refund:'in' }[entry.kind] || input.direction
+    requireInput(['out','in'].includes(direction),'請選擇轉出或轉入')
+    next={ account:input.account,direction }
+  }
+  const changed=previous?.account!==next?.account || previous?.direction!==next?.direction
+  const accountPairs=changed?Object.fromEntries(Object.entries(state.accountPairs || {}).filter(([,pair])=>!aliases.includes(pair.out) && !aliases.includes(pair.into))):state.accountPairs
+  for (const id of aliases) delete accountAssignments[id]
+  if (next) accountAssignments[entry.id]=next
+  persist({ accountAssignments,accountPairs })
+}
+
+function pairAccountTransfer(input,today) {
+  const accountPairs={ ...state.accountPairs }
+  if (input.action==='delete') {
+    requireInput(Object.hasOwn(accountPairs,input.id),'找不到已配對轉帳')
+    delete accountPairs[input.id]
+  } else {
+    const view=accountView(ledger(state),state,today)
+    const options=view.candidates.find(row=>row.out===input.out)
+    requireInput(options?.into.includes(input.into),'轉帳資料已變動或兩筆交易無法配對')
+    accountPairs['pair-'+randomUUID()]={ out:input.out,into:input.into }
+  }
+  persist({ accountPairs })
+}
+
+function updateGoal(input) {
+  const cashGoals={ ...state.cashGoals }
+  if (input.id) requireInput(Object.hasOwn(cashGoals,input.id),'找不到這個儲蓄目標')
+  if (input.action==='delete') {
+    requireInput(input.id,'找不到可移除的儲蓄目標')
+    delete cashGoals[input.id]
+  } else cashGoals[input.id || 'goal-'+randomUUID()]=goalInput(input)
+  persist({ cashGoals })
+}
+
+function updateClose(input,today) {
+  requireInput(typeof input.month==='string' && monthPattern.test(input.month) && input.month<=today.slice(0,7),'請確認結帳月份')
+  const monthlyCloses={ ...state.monthlyCloses }
+  if (input.action==='reopen') delete monthlyCloses[input.month]
+  else {
+    const view=currentLedger(today)
+    const accounts=accountView(view,state,today)
+    const actual=closeView(view,accounts,monthlyCloses,today)[input.month]
+    const digest=actual?.digest || closeView(view,accounts,{ ...monthlyCloses,[input.month]:{} },today)[input.month].digest
+    requireInput(input.digest===digest || (!actual && input.digest===''),'帳務已更新，請重新核對')
+    const notes=typeof input.notes==='string'?input.notes.trim():''
+    requireInput(notes.length<=1000,'備註最多 1000 字')
+    monthlyCloses[input.month]={ digest,notes,closedAt:new Date().toISOString() }
+  }
+  persist({ monthlyCloses })
+}
+
+function updateCsvTemplate(input) {
+  const csvTemplates={ ...state.csvTemplates }
+  if (input.id) requireInput(Object.hasOwn(csvTemplates,input.id),'找不到欄位範本')
+  if (input.action==='delete') {
+    requireInput(input.id,'找不到可移除的欄位範本')
+    delete csvTemplates[input.id]
+  } else {
+    const name=typeof input.name==='string'?input.name.trim():''
+    requireInput(name && name.length<=100,'請輸入範本名稱')
+    const existing=Object.entries(csvTemplates).find(([,template])=>template.name===name)
+    csvTemplates[input.id || existing?.[0] || 'csv-template-'+randomUUID()]={ name,mapping:csvMappingInput(input.mapping) }
+  }
+  persist({ csvTemplates })
 }
 
 function sourceViews() {
@@ -331,13 +437,17 @@ function snapshot() {
   const view = currentLedger(today)
   const reports=monthlyReports(view.transactions,state.budgets)
   const sources=sourceViews()
+  const accounts=accountView(view,state,today)
+  const installments=installmentsView(state.installments,today)
+  const monthlyCloses=closeView(view,accounts,state.monthlyCloses,today)
+  const csvTemplates=Object.entries(state.csvTemplates || {}).map(([id,template])=>({ ...template,id })).sort((a,b)=>a.name.localeCompare(b.name,'zh-Hant'))
   const importBatches=Object.entries(state.importBatches || {}).map(([id,batch])=>({
     id,name:batch.name,created:batch.created,count:batch.ids.length,undone:batch.undone,
     active:batch.ids.filter(key=>state.manual?.[key]?.importId===id).length
   })).sort((a,b)=>b.created.localeCompare(a.created))
   return {
-    ...view, reports, sources, importBatches,
-    installments:installmentsView(state.installments,today), pushKey:push?.publicKey || null, alerts:alertsView(today,view,reports,sources),
+    ...view, reports, sources, importBatches, accounts, monthlyCloses,csvTemplates,
+    cashflow:cashflowView(view,accounts,installments,state.cashGoals,today),installments, pushKey:push?.publicKey || null, alerts:alertsView(today,view,reports,sources),
     categoryRules:sortedRules(state.categoryRules), ...recurringView(view.transactions,state.subscriptions,today), currencies:Object.keys(zones), categories,
     demo:!real, connected:!real || Boolean(state.refresh), today
   }
@@ -415,7 +525,8 @@ const server = createServer(async (request,response) => {
       if (request.headers['sec-fetch-site'] === 'cross-site' || (real && request.headers.origin !== config.origin) || !request.headers['content-type']?.startsWith('application/json')) return data(response,{ error:'要求無效' },403)
       const limit=path==='/api/restore'?backupLimit:path.startsWith('/api/import/')?importRequestLimit:8192
       const input = await readInput(request,limit)
-      if (path === '/api/import/preview') return data(response,{ ...previewCsv(input.csv,ledger(state).transactions,localDate()),attempt:randomUUID() })
+      if (path === '/api/import/columns') return data(response,describeCsv(input.csv))
+      if (path === '/api/import/preview') return data(response,{ ...previewCsv(input.csv,ledger(state).transactions,localDate(),input.mapping),attempt:randomUUID() })
       if (path === '/api/import/commit') {
         const added=importCsv(input)
         return data(response,{ ...snapshot(),importResult:{ added } })
@@ -440,6 +551,18 @@ const server = createServer(async (request,response) => {
         updateInstallment(input)
       } else if (path === '/api/budget') {
         updateBudget(input,localDate())
+      } else if (path === '/api/account') {
+        updateAccount(input,localDate())
+      } else if (path === '/api/account-assignment') {
+        assignAccount(input,localDate())
+      } else if (path === '/api/account-pair') {
+        pairAccountTransfer(input,localDate())
+      } else if (path === '/api/monthly-close') {
+        updateClose(input,localDate())
+      } else if (path === '/api/savings-goal') {
+        updateGoal(input)
+      } else if (path === '/api/csv-template') {
+        updateCsvTemplate(input)
       } else if (path === '/api/category-rule') {
         updateCategoryRule(input)
       } else if (path === '/api/subscription') {

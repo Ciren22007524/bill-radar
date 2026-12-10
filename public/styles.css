@@ -384,3 +384,15 @@ button.fixed-row:hover,button.statement-row:hover { background:#faf9ff }
 .alert-row:hover { background:#faf9ff }
 .device-controls { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-top:12px; padding:12px; background:#f7f7fb; border-radius:9px; font-size:12px }
 .device-controls p { margin-top:3px }
+
+.overview-tools { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:9px 16px; margin:0 0 12px }
+.account-card { display:grid; grid-template-columns:38px minmax(0,1fr) auto; gap:9px; align-items:center; width:100%; min-height:64px; padding:9px 0; color:var(--ink); background:white; text-align:left; border:0; border-top:1px solid var(--line); }
+.account-card:hover { background:#faf9ff }
+.account-card strong,.account-card small { display:block; overflow-wrap:anywhere }
+.account-card small,.pairing-row small { color:var(--muted); font-size:10px; margin-top:3px }
+.account-card strong { font-size:13px; }
+.account-balance { text-align:right }
+.sub-section-heading { margin:12px 0 5px; font-size:13px; }
+.pairing-row { grid-template-columns:minmax(0,1fr) auto auto }
+.pairing-row>.button { min-height:31px; padding:4px 7px; font-size:10px; }
+.editor textarea { font:inherit; width:100%; min-width:0; border:1px solid #dcdfeb; border-radius:8px; padding:8px; color:var(--ink); resize:vertical }

@@ -216,7 +216,7 @@ export function monthlyReports(transactions,budgets = {}) {
 
 const rulePattern = /^rule-[a-f\d-]{36}$/
 const baseBackupFields = ['messages','manual','edits','decisions','classifications','statementDecisions','billPayments','subscriptions']
-const optionalBackupFields = ['budgets','categoryRules','importBatches','installments']
+const optionalBackupFields = ['budgets','categoryRules','importBatches','installments','accounts','accountAssignments','accountPairs','monthlyCloses','cashGoals','csvTemplates']
 const backupFields = [...baseBackupFields,...optionalBackupFields]
 
 function validRule(rule,sourceIds) {
@@ -236,6 +236,10 @@ export function categoryRuleInput(input,sourceIds,created) {
 }
 
 const mailPattern = /^(?:demo|gmail)-[\w-]+$/
+const accountPattern = /^account-[a-f\d-]{36}$/
+const pairPattern = /^pair-[a-f\d-]{36}$/
+const goalPattern = /^goal-[a-f\d-]{36}$/
+const csvTemplatePattern = /^csv-template-[a-f\d-]{36}$/
 const importPattern = /^import-[a-f\d-]{36}$/
 const installmentPattern = /^installment-[a-f\d-]{36}$/
 const subscriptionPattern = /^subscription-[a-f\d-]{36}$/
@@ -257,6 +261,28 @@ const validParsed = parsed => object(parsed) && Array.isArray(parsed.transaction
     (validDay(parsed.bill.start) && validDay(parsed.bill.end) && parsed.bill.start <= parsed.bill.end))))
 
 function validatesBackup(section,key,value,sourceIds) {
+  if (section==='accounts') return accountPattern.test(key) && object(value) && typeof value.name==='string' && validTitle(value.name) &&
+    ['bank','cash','wallet'].includes(value.type) && inCurrency(value.currency) && validDay(value.opened) && Number.isSafeInteger(value.opening) &&
+    (value.salary===undefined || (object(value.salary) && validDay(value.salary.day) && validAmount(value.salary.amount)))
+  if (section==='accountAssignments') return entryPattern.test(key) && object(value) && typeof value.account==='string' &&
+    accountPattern.test(value.account) && ['in','out'].includes(value.direction)
+  if (section==='accountPairs') return pairPattern.test(key) && object(value) && typeof value.out==='string' && typeof value.into==='string' &&
+    value.out!==value.into && entryPattern.test(value.out) && entryPattern.test(value.into)
+  if (section==='monthlyCloses') return periodPattern.test(key) && object(value) && typeof value.digest==='string' &&
+    /^[a-f\d]{64}$/.test(value.digest) && typeof value.notes==='string' && value.notes.length<=1000 &&
+    typeof value.closedAt==='string' && Number.isFinite(Date.parse(value.closedAt))
+  if (section==='cashGoals') return goalPattern.test(key) && object(value) && typeof value.title==='string' && validTitle(value.title) &&
+    inCurrency(value.currency) && validAmount(value.target) && validAmount(value.saved,true) && (value.due==='' || validDay(value.due))
+  if (section==='csvTemplates') {
+    if (!csvTemplatePattern.test(key) || !object(value) || typeof value.name!=='string' || !validTitle(value.name) || !object(value.mapping)) return false
+    const { columns,mode,dateFormat,defaultCurrency }=value.mapping
+    if (!object(columns) || !['kind','signed','reverse','split'].includes(mode) || !['auto','roc','dmy','mdy'].includes(dateFormat) || !inCurrency(defaultCurrency)) return false
+    const required=['date','title',...(mode==='kind'?['kind','amount']:mode==='split'?['debit','credit']:['amount'])]
+    const allowed=[...required,'category','currency','card']
+    return required.every(key=>Object.hasOwn(columns,key)) &&
+      Object.entries(columns).every(([key,label])=>allowed.includes(key) && typeof label==='string' && validTitle(label)) &&
+      new Set(Object.values(columns)).size===Object.keys(columns).length
+  }
   if (section==='budgets') {
     const [month,currency,category,...extra]=key.split('/')
     return !extra.length && periodPattern.test(month) && month >= '0001-01' &&

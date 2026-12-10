@@ -16,7 +16,12 @@ function readCsv(text) {
   requireInput(typeof text==='string' && Buffer.byteLength(text)<=CSV_LIMIT,'CSV 檔案大小上限為 256 KB')
   const rows=[]
   let row=[], cell='', quoted=false, closed=false, line=1, start=1
-  const finishCell = () => { row.push(cell); cell=''; closed=false }
+  const finishCell = () => {
+    requireInput(row.length<80,'CSV 每列最多支援 80 欄')
+    row.push(cell)
+    cell=''
+    closed=false
+  }
   const finishRow = () => {
     finishCell()
     if (row.some(value=>value.trim())) {
@@ -52,27 +57,91 @@ function readCsv(text) {
 const fingerprint = entry => JSON.stringify([entry.day,normalizeRuleText(entry.title),entry.kind,entry.currency,entry.amount])
 const matchCard = (first,second) => !first || !second || first===second
 
-export function previewCsv(text,transactions,today) {
+const mappingFields=['date','title','kind','category','amount','currency','card','debit','credit']
+
+export function csvMappingInput(input) {
+  requireInput(input && typeof input==='object' && !Array.isArray(input) && input.columns &&
+    typeof input.columns==='object' && !Array.isArray(input.columns),'請設定 CSV 欄位')
+  const mode=input.mode
+  const dateFormat=input.dateFormat || 'auto'
+  const defaultCurrency=input.defaultCurrency
+  const columns=Object.fromEntries(mappingFields.flatMap(key=>{
+    const value=input.columns[key]
+    if (!value) return []
+    requireInput(typeof value==='string' && value.trim() && value.length<=120,'CSV 欄名無效')
+    return [[key,value.trim()]]
+  }))
+  requireInput(['kind','signed','reverse','split'].includes(mode) && ['auto','roc','dmy','mdy'].includes(dateFormat) &&
+    typeof defaultCurrency==='string' && Object.hasOwn(zones,defaultCurrency),'請確認金額方式、日期格式與預設幣別')
+  const base=['date','title']
+  const selected=[...base,...(mode==='split'?['debit','credit']:mode==='kind'?['amount','kind']:['amount'])]
+  requireInput(selected.every(key=>columns[key]) && new Set(Object.values(columns)).size===Object.keys(columns).length,'請選擇必要欄位，且每欄只可使用一次')
+  const allowed=new Set([...selected,'category','currency','card'])
+  return { mode,dateFormat,defaultCurrency,columns:Object.fromEntries(Object.entries(columns).filter(([key])=>allowed.has(key))) }
+}
+
+export function describeCsv(text) {
   const [header,...rows]=readCsv(text)
   requireInput(header && rows.length,'CSV 沒有可匯入的資料列')
-  const headings=header.cells.map(value=>value.trim().toLowerCase())
-  const columns=Object.fromEntries(Object.entries(fields).map(([key,names])=>{
-    const indices=headings.flatMap((label,index)=>names.includes(label)?[index]:[])
-    requireInput(indices.length<=1,'CSV 欄名重複：'+names[0])
+  const labels=header.cells.map(value=>value.trim())
+  const standard=['date','title','kind','amount','currency'].every(key=>
+    labels.filter(label=>fields[key].includes(label.toLowerCase())).length===1)
+  return { standard, columns:labels.map((label,index)=>({ label,samples:rows.slice(0,2).map(row=>(row.cells[index] || '').slice(0,80)) })) }
+}
+
+function mappedDate(value,format) {
+  if (format==='auto') {
+    if (/^\d{8}$/.test(value)) value=value.slice(0,4)+'-'+value.slice(4,6)+'-'+value.slice(6)
+    return dateValue(value).day
+  }
+  if (format==='roc') {
+    if (/^\d{5,7}$/.test(value)) value=value.slice(0,-4)+'/'+value.slice(-4,-2)+'/'+value.slice(-2)
+    const parts=/^(?:民國\s*)?(\d{1,3})[/-](\d{1,2})[/-](\d{1,2})$/.exec(value)
+    requireInput(parts && Number(parts[1])>=1,'民國日期格式無效')
+    return dateValue((Number(parts[1])+1911)+'-'+parts[2]+'-'+parts[3]).day
+  }
+  const parts=/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(value)
+  requireInput(parts,'日期格式無效')
+  return dateValue(parts[3]+'-'+(format==='dmy'?parts[2]+'-'+parts[1]:parts[1]+'-'+parts[2])).day
+}
+
+function mappedMoney(value,currency,mode) {
+  if (mode==='kind') return { kind:csvKinds.get(value('kind').toLowerCase()), amount:value('amount') }
+  if (mode==='split') {
+    const debit=money(value('debit') || '0',currency)
+    const credit=money(value('credit') || '0',currency)
+    requireInput(Boolean(debit)!==Boolean(credit),'支出與收入欄應只有一欄為正數')
+    return { kind:debit?'expense':'income', amount:debit?value('debit'):value('credit') }
+  }
+  const raw=value('amount').replace(/^\(([^()]+)\)$/,'-$1')
+  const negative=raw.startsWith('-')
+  return { kind:negative===(mode==='signed')?'expense':'income',amount:raw.replace(/^[+-]/,'') }
+}
+
+export function previewCsv(text,transactions,today,inputMapping) {
+  const [header,...rows]=readCsv(text)
+  requireInput(header && rows.length,'CSV 沒有可匯入的資料列')
+  const labels=header.cells.map(value=>value.trim())
+  const mapping=inputMapping?csvMappingInput(inputMapping):null
+  const columns=Object.fromEntries((mapping?Object.entries(mapping.columns):Object.entries(fields)).map(([key,names])=>{
+    const indices=labels.flatMap((label,index)=>(mapping?label===names:names.includes(label.toLowerCase()))?[index]:[])
+    if (mapping) requireInput(indices.length===1,'找不到唯一的 CSV 欄位：'+names)
+    else requireInput(indices.length<=1,'CSV 欄名重複：'+names[0])
     return [key,indices[0]]
   }))
-  requireInput(['date','title','kind','amount','currency'].every(key=>columns[key]!==undefined),'CSV 需含交易日期、交易說明、類型、金額與幣別欄位')
+  if (!mapping) requireInput(['date','title','kind','amount','currency'].every(key=>columns[key]!==undefined),'CSV 需含交易日期、交易說明、類型、金額與幣別欄位')
   const existing=Map.groupBy(transactions.filter(row=>row.title),fingerprint)
   const seen=new Map()
   const review=rows.map(({ line,cells })=>{
     const value=key=>cells[columns[key]]?.trim() || ''
     const title=value('title')
     try {
-      requireInput(cells.length===headings.length,'欄位數量與標題列不同')
-      const kind=csvKinds.get(value('kind').toLowerCase())
+      requireInput(cells.length===labels.length,'欄位數量與標題列不同')
+      const currency=value('currency').toUpperCase() || mapping?.defaultCurrency
+      const { kind,amount }=mappedMoney(value,currency,mapping?.mode || 'kind')
       requireInput(kind,'類型請填支出、退款、收入、轉帳或待分類')
-      const day=dateValue(value('date')).day
-      const entry=transactionInput({ title,kind,day,amount:value('amount'),currency:value('currency').toUpperCase(),card:value('card'),category:value('category') || '其他支出' },today,transactionKinds)
+      const day=mappedDate(value('date'),mapping?.dateFormat || 'auto')
+      const entry=transactionInput({ title,kind,day,amount,currency,card:value('card'),category:value('category') || '其他支出' },today,transactionKinds)
       const key=fingerprint(entry)
       const repeats=seen.get(key) || []
       const duplicate=(existing.get(key) || []).some(item=>matchCard(item.card,entry.card)) || repeats.some(item=>matchCard(item.card,entry.card))
@@ -82,7 +151,7 @@ export function previewCsv(text,transactions,today) {
       return { line,title:title.slice(0,120),status:'error',reason:error.message }
     }
   })
-  const version=createHash('sha256').update(text).update(JSON.stringify(review)).digest('hex')
+  const version=createHash('sha256').update(text).update(JSON.stringify([review,mapping])).digest('hex')
   return { rows:review, version }
 }
 

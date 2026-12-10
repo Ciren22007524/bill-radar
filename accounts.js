@@ -1,0 +1,203 @@
+import { createHash } from 'node:crypto'
+import { dateValue, money, zones } from './ledger.js'
+import { requireInput } from './finance.js'
+
+export const accountTypes=['bank','cash','wallet']
+const datePattern=/^\d{4}-\d{2}-\d{2}$/
+export const monthPattern=/^[1-9]\d{3}-(0[1-9]|1[0-2])$/
+const text=value=>typeof value==='string'?value.trim():''
+const currencyValid=code=>typeof code==='string' && Object.hasOwn(zones,code)
+const daysBetween=(a,b)=>Math.round((Date.parse(b)-Date.parse(a))/86_400_000)
+const dayPlus=(day,value)=>new Date(Date.parse(day)+86_400_000*value).toISOString().slice(0,10)
+
+function inputDay(value) {
+  try {
+    if (typeof value==='string' && datePattern.test(value)) return dateValue(value).day
+  } catch {}
+  requireInput(false,'請確認日期有效')
+}
+
+function inputAmount(value,code,signed=false) {
+  const string=text(value)
+  try {
+    const negative=signed && string.startsWith('-')
+    return (negative?-1:1)*money(negative?string.slice(1):string,code)
+  } catch { requireInput(false,'請輸入符合幣別精度的金額') }
+}
+
+export function accountInput(input,today) {
+  const name=text(input.name)
+  const type=input.type
+  const currency=input.currency
+  const opened=inputDay(input.opened)
+  requireInput(name && name.length<=100 && accountTypes.includes(type) && currencyValid(currency) && opened<=today,'請確認帳戶名稱、類型、幣別與期初日期')
+  const opening=inputAmount(input.opening,currency,true)
+  let salary
+  if (input.salaryDate || input.salaryAmount) {
+    const day=inputDay(input.salaryDate)
+    const amount=inputAmount(input.salaryAmount,currency)
+    requireInput(day>=today && amount>0,'請輸入未來的預計入帳日期與正數金額')
+    salary={ day,amount }
+  }
+  return { name,type,currency,opened,opening,...(salary?{ salary }:{}) }
+}
+
+export function goalInput(input) {
+  const title=text(input.title)
+  const currency=input.currency
+  requireInput(title && title.length<=100 && currencyValid(currency),'請確認目標名稱與幣別')
+  const target=inputAmount(input.target,currency)
+  const saved=inputAmount(input.saved,currency)
+  requireInput(target>0,'目標金額必須大於零')
+  const due=input.due?inputDay(input.due):''
+  return { title,currency,target,saved,due }
+}
+
+export const entryAliases = entry=>[...new Set([entry.id,...entry.evidence.map(item=>item.entryId)])]
+const naturalDirection=kind=>({ expense:'out',income:'in',refund:'in' })[kind]
+
+export function accountView(view,state,today) {
+  const accounts=Object.entries(state.accounts || {}).map(([id,account])=>({ ...account,id,balance:account.opening,entries:0 }))
+  const byId=new Map(accounts.map(account=>[account.id,account]))
+  const assignments={}
+  const byAlias=new Map()
+  const transferEntries=[]
+  const unassigned=[]
+  for (const entry of view.transactions) {
+    const aliases=entryAliases(entry)
+    for (const id of aliases) byAlias.set(id,entry)
+    const options=aliases.map(id=>state.accountAssignments?.[id]).filter(Boolean)
+    const first=options[0]
+    const account=first && byId.get(first.account)
+    const direction=naturalDirection(entry.kind) || first?.direction
+    if (!account || options.some(option=>option.account!==first.account || option.direction!==first.direction) ||
+        account.currency!==entry.currency || entry.day<account.opened || entry.day>today || !['in','out'].includes(direction)) {
+      if (accounts.some(item=>item.currency===entry.currency && entry.day>=item.opened && entry.day<=today)) unassigned.push(entry.id)
+      continue
+    }
+    assignments[entry.id]={ account:account.id,direction }
+    account.entries++
+    account.balance+=direction==='in'?entry.amount:-entry.amount
+    if (entry.kind==='transfer') transferEntries.push({ ...entry,account:account.id,direction })
+  }
+  const compatible=(out,into)=>out && into && out.direction==='out' && into.direction==='in' && out.account!==into.account &&
+    out.currency===into.currency && out.amount===into.amount && Math.abs(daysBetween(out.day,into.day))<=3
+  const transfers=new Map(transferEntries.map(entry=>[entry.id,entry]))
+  const used=new Set()
+  const pairs=[]
+  for (const [id,pair] of Object.entries(state.accountPairs || {})) {
+    const out=transfers.get(byAlias.get(pair.out)?.id)
+    const into=transfers.get(byAlias.get(pair.into)?.id)
+    if (!compatible(out,into) || used.has(out.id) || used.has(into.id)) continue
+    pairs.push({ id,out,into })
+    used.add(out.id)
+    used.add(into.id)
+  }
+  const pending=transferEntries.filter(entry=>!used.has(entry.id))
+  const incoming=pending.filter(entry=>entry.direction==='in')
+  const candidates=pending.filter(entry=>entry.direction==='out').flatMap(out=>{
+    const matches=incoming.filter(into=>compatible(out,into))
+    return matches.length?[{ out:out.id, into:matches.map(entry=>entry.id) }]:[]
+  })
+  return { accounts,assignments,unassigned,pairs,pending,candidates }
+}
+
+export function closeView(view,accounts,saved={},today) {
+  const periods={}
+  const data={}
+  const ensure=month=>data[month] ||= { entries:[], reviews:[], rows:[], transfers:[], unassigned:[], bills:[] }
+  ensure(today.slice(0,7))
+  for (const period of Object.keys(saved)) ensure(period)
+  const unassigned=new Set(accounts.unassigned)
+  const pending=new Set(accounts.pending.map(entry=>entry.id))
+  const pairs=new Map(accounts.pairs.flatMap(pair=>[[pair.out.id,pair.into.id],[pair.into.id,pair.out.id]]))
+  for (const entry of view.transactions) {
+    const month=ensure(entry.day.slice(0,7))
+    month.entries.push([entry.id,entry.day,entry.currency,entry.amount,entry.kind,entry.category,entry.title,accounts.assignments[entry.id] || null,pairs.get(entry.id) || null])
+    if (pending.has(entry.id)) month.transfers.push(entry.id)
+    if (unassigned.has(entry.id)) month.unassigned.push(entry.id)
+  }
+  for (const item of view.review) ensure(item.entry.day.slice(0,7)).reviews.push([item.type,item.entry.id])
+  for (const bill of view.bills) {
+    const month=ensure(bill.period)
+    month.rows.push([bill.key,bill.mail,bill.amount,bill.due,bill.reconciliation?.difference ?? null])
+    if (bill.reconciliation?.difference) month.bills.push(bill.mail)
+  }
+  for (const [period,month] of Object.entries(data)) {
+    const digest=createHash('sha256').update(JSON.stringify(month)).digest('hex')
+    const checks={
+      classification:month.reviews.filter(([type])=>type==='classification').length,
+      duplicate:month.reviews.filter(([type])=>type==='duplicate').length,
+      statement:month.reviews.filter(([type])=>type==='statement').length,
+      transfers:month.transfers.length,unassigned:month.unassigned.length,bills:month.bills.length
+    }
+    const checkpoint=saved[period]
+    periods[period]={ digest,checks, count:month.entries.length,
+      state:checkpoint?(checkpoint.digest===digest?'closed':'changed'):'open',
+      notes:checkpoint?.notes || '', closedAt:checkpoint?.closedAt || '' }
+  }
+  return periods
+}
+
+function scheduledDue(period,day) {
+  const date=new Date(period+'-01T00:00:00Z')
+  date.setUTCMonth(date.getUTCMonth()+1)
+  const last=new Date(date)
+  last.setUTCMonth(last.getUTCMonth()+1)
+  last.setUTCDate(0)
+  date.setUTCDate(Math.min(day,last.getUTCDate()))
+  return date.toISOString().slice(0,10)
+}
+
+export function cashflowView(view,accounts,installments,goals = {},today) {
+  const until=dayPlus(today,90)
+  const opening={}
+  const events=[]
+  let omitted=0
+  const push=(day,kind,title,currency,amount)=>{ if (day>=today && day<=until) events.push({ day,kind,title,currency,amount }) }
+  for (const account of accounts.accounts) {
+    opening[account.currency]=(opening[account.currency] || 0)+account.balance
+    if (account.salary && !view.transactions.some(entry=>entry.kind==='income' && entry.currency===account.currency &&
+      entry.day===account.salary.day && entry.amount===account.salary.amount && accounts.assignments[entry.id]?.account===account.id)) {
+      push(account.salary.day,'income',account.name+' 預計入帳',account.currency,account.salary.amount)
+    }
+  }
+  const latest=new Map()
+  for (const bill of view.bills) {
+    const key=[bill.source,bill.card,bill.currency].join('/')
+    if (latest.has(key)) continue
+    latest.set(key,bill)
+    if (bill.amount>0 && !['paid','no-due'].includes(bill.paymentStatus.state)) {
+      push(bill.due<today?today:bill.due,'bill','信用卡 •••• '+bill.card+' · '+bill.period,bill.currency,-bill.amount)
+    }
+  }
+  for (const plan of installments.plans.filter(item=>item.remaining)) {
+    const matches=[...latest.values()].filter(bill=>bill.card===plan.card && bill.currency===plan.currency)
+    const bill=matches.length===1?matches[0]:null
+    const unclear=matches.length>1?matches:!plan.card?[...latest.values()].filter(item=>item.currency===plan.currency):[]
+    for (const row of installments.forecast) {
+      if (row.month<plan.next || row.month>plan.end || (bill && row.month<=bill.period)) continue
+      const due=scheduledDue(row.month,bill?Number(bill.due.slice(8)):20)
+      if (unclear.some(item=>row.month<=item.period)) {
+        if (due>=today && due<=until) omitted++
+        continue
+      }
+      push(due,'installment',plan.title,plan.currency,-plan.amount)
+    }
+  }
+  events.sort((a,b)=>a.day.localeCompare(b.day) || b.amount-a.amount || a.title.localeCompare(b.title,'zh-Hant'))
+  const balances={ ...opening }
+  const projected=events.map(event=>{
+    const code=event.currency
+    if (Object.hasOwn(balances,code)) balances[code]+=event.amount
+    return { ...event,balance:balances[code] ?? null }
+  })
+  const beforeIncome={}
+  for (const [code,amount] of Object.entries(opening)) {
+    const next=events.find(event=>event.currency===code && event.kind==='income')
+    if (next) beforeIncome[code]={ day:next.day, balance:amount+events.filter(event=>event.currency===code && event.day<next.day)
+      .reduce((sum,event)=>sum+event.amount,0) }
+  }
+  return { today,until,opening,balances,beforeIncome,omitted,events:projected,
+    goals:Object.entries(goals).map(([id,goal])=>({ ...goal,id,remaining:Math.max(0,goal.target-goal.saved) })) }
+}
