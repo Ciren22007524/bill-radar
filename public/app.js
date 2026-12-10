@@ -44,7 +44,7 @@ const app = document.querySelector('#app')
 const dialog = document.querySelector('#dialog')
 let advancedSearch, csvPreview, csvFile, deviceEnabled=false
 let model, month, currency = 'TWD', filter = 'all', search = '', busy = false, toastTimeout, focusReturn
-const secondaryPages = [['alerts','通知中心'],['installments','分期付款預測'],['accounts','帳戶餘額'],['closing','月底結帳'],['cashflow','現金流與目標'],['balance-checks','帳戶餘額核對'],['annual','年度報表']]
+const secondaryPages = [['alerts','通知中心'],['installments','分期付款預測'],['accounts','帳戶餘額'],['closing','月底結帳'],['cashflow','現金流與目標'],['balance-checks','帳戶餘額核對'],['annual','年度報表'],['advances','代墊還款'],['projects','專案與標籤']]
 const page = () => [...nav,...secondaryPages].find(([id]) => location.hash === '#' + id)?.[0] || 'overview'
 const current = () => model.today.slice(0,7)
 const isLocalTransaction = entry => ['manual','csv'].includes(entry.source)
@@ -68,7 +68,7 @@ const problemCount = () => model.review.length + model.sources.reduce((sum,sourc
 function header() {
   const active = page()
   const [,title] = [...nav,...secondaryPages].find(([id]) => id===active)
-  const description = { overview:'掌握每月收支、帳單與同步狀態。', transactions:'查詢交易明細與來源通知。', bills:'查看繳款進度、到期提醒與帳單對帳明細。', recurring:'追蹤訂閱、固定扣款和最近一次金額變動。', reports:'查看各分類預算與近六個月收支。', sources:'查看信箱連線、涵蓋範圍與待核對項目。', alerts:'查看預算、帳單到期與來源異常提醒。', installments:'查看每期金額、剩餘期數與未來六個月應計金額。', accounts:'設定期初餘額、歸戶交易與配對轉帳。', closing:'核對各月的帳務問題與結帳進度。', cashflow:'查看未來 90 天的已知收付及儲蓄進度。', 'balance-checks':'比較實際餘額和帳簿估算，追查未歸戶交易。', annual:'比較全年逐月收支與分類支出。' }[active]
+  const description = { overview:'掌握每月收支、帳單與同步狀態。', transactions:'查詢交易明細與來源通知。', bills:'查看繳款進度、到期提醒與帳單對帳明細。', recurring:'追蹤訂閱、固定扣款和最近一次金額變動。', reports:'查看各分類預算與近六個月收支。', sources:'查看信箱連線、涵蓋範圍與待核對項目。', alerts:'查看預算、帳單到期與來源異常提醒。', installments:'查看每期金額、剩餘期數與未來六個月應計金額。', accounts:'設定期初餘額、歸戶交易與配對轉帳。', closing:'核對各月的帳務問題與結帳進度。', cashflow:'查看未來 90 天的已知收付及儲蓄進度。', 'balance-checks':'比較實際餘額和帳簿估算，追查未歸戶交易。', annual:'比較全年逐月收支與分類支出。', advances:'查看自己負擔、已收與待收金額。', projects:'跨月彙整旅遊、搬家或其他活動的交易。' }[active]
   return '<header class="page-header"><div><div class="eyebrow"><span></span><span class="desktop-eyebrow">個人財務</span><span class="mobile-eyebrow">帳單雷達</span></div><h1>'+title+'</h1><p>'+description+'</p></div><div class="header-actions">'+
     (['overview','reports','closing'].includes(active) || (active==='transactions' && !advancedSearch) ? monthControls() : '')+
     (active==='transactions'?actionButton('new-transaction','補登交易','',true):active==='recurring'?actionButton('new-subscription','新增固定支出','',true):'')+
@@ -122,7 +122,7 @@ function blank(glyph,title,description) {
 }
 function transactionRow(entry) {
   const cat = categories.find(([name])=>name===entry.category)||categories[5]
-  const details = entry.kind==='expense'||entry.kind==='refund' ? entry.category : kinds[entry.kind]
+  const details = entry.split?'已拆分':entry.kind==='expense'||entry.kind==='refund' ? entry.category : typeName(entry)
   const glyph = ['expense','refund'].includes(entry.kind)?cat[2]:entry.kind==='income'?'income':entry.kind==='transfer'?'transactions':'warning'
   const tone = entry.kind==='income'?'mint':entry.kind==='transfer'?'slate':entry.kind==='unclassified'?'peach':cat[3]
   const positive = ['income','refund'].includes(entry.kind)
@@ -148,7 +148,7 @@ function statuses() {
 }
 function overview() {
   const summary = monthSummary()
-  return hero(summary)+'<div class="overview-tools">'+link('accounts','帳戶餘額')+link('closing','月底結帳')+link('cashflow','現金流與目標')+'</div><div class="content-grid">'+spending(summary)+upcoming()+recent()+statuses()+'</div>'
+  return hero(summary)+'<div class="overview-tools">'+link('accounts','帳戶餘額')+link('closing','月底結帳')+link('cashflow','現金流與目標')+link('advances','代墊還款')+link('projects','專案與標籤')+'</div><div class="content-grid">'+spending(summary)+upcoming()+recent()+statuses()+'</div>'
 }
 const batchSelection=new Set()
 let batchMode=false
@@ -183,8 +183,8 @@ function batchHistory() {
 function batchForm(operation) {
   const entries=model.transactions.filter(entry=>batchSelection.has(entry.id))
   if (!entries.length) return
-  if (operation==='category' && entries.some(entry=>!['expense','refund'].includes(entry.kind))) {
-    notify('批次分類只支援支出與退款')
+  if (operation==='category' && entries.some(entry=>!['expense','refund'].includes(entry.kind) || entry.split)) {
+    notify('批次分類只支援未拆分的支出與退款')
     return
   }
   if (operation==='account' && entries.some(entry=>entry.kind==='unclassified')) {
@@ -195,7 +195,7 @@ function batchForm(operation) {
   const hasTransfer=entries.some(entry=>entry.kind==='transfer')
   const values=operation==='category'?
     selection('category','套用分類',model.categories.map(item=>[item,item]),'其他支出'):
-    '<label><span>套用帳戶</span><select name="account">'+renderOptions([['','清除所選交易的帳戶歸屬'],...accounts.map(item=>[item.id,item.name])],accounts[0]?.id||'')+'</select></label>'+
+    '<label><span>套用帳戶</span><select name="account">'+renderOptions([['','清除手動歸屬，依規則判斷'],...accounts.map(item=>[item.id,item.name])],accounts[0]?.id||'')+'</select></label>'+
     (hasTransfer?selection('direction','所選轉帳方向',[['out','轉出'],['in','轉入']],'out'):'')
   dialogContent(batchLabels[operation],'<p>將套用到 '+entries.length+' 筆所選交易。可在批次操作紀錄撤銷。</p>'+
     (operation==='account' && !accounts.length?'<p class="coverage-note">沒有與全部所選交易相容的帳戶，可改選交易或清除歸屬。</p>':'')+
@@ -286,14 +286,16 @@ function filterTransactions() {
   const min=bound(start?.min), max=bound(start?.max)
   const matching=start?model.transactions.filter(entry=>{
     if ((start.from && entry.day<start.from) || (start.to && entry.day>start.to) ||
-        (start.currency && entry.currency!==start.currency) || (start.category && entry.category!==start.category)) return false
+        (start.currency && entry.currency!==start.currency) || (start.category && !((entry.split?.parts || entry.repayment?.parts)?.map(part=>part.category) || [entry.category]).includes(start.category))) return false
     if (start.source && !entry.evidence.some(item=>item.source===start.source)) return false
+    if (start.project && entry.project!==start.project) return false
+    if (normalizedSearch(start.tag) && !(entry.tags || []).some(tag=>normalizedSearch(tag).includes(normalizedSearch(start.tag)))) return false
     const amount=BigInt(entry.amount)*(scale(entry.currency)===1?100n:1n)
     return (min===null || amount>=min) && (max===null || amount<=max)
   }):monthRows()
   const term=normalizedSearch(search)
-  return matching.filter(entry=>(filter==='all'||entry.kind===filter) && (!term ||
-    [entry.title,entry.category,entry.reference,...entry.evidence.map(item=>sourceName(item.source))].some(value=>normalizedSearch(value).includes(term))))
+  return matching.filter(entry=>(filter==='all'||(entry.repayment?'repayment':entry.kind)===filter) && (!term ||
+    [entry.title,entry.category,entry.reference,projectName(entry.project),...(entry.tags || []),...entry.evidence.map(item=>sourceName(item.source))].some(value=>normalizedSearch(value).includes(term))))
 }
 
 function searchTotals(entries) {
@@ -302,9 +304,9 @@ function searchTotals(entries) {
   return '<dl class="search-totals" id="search-totals">'+[...groups].map(([code,rows])=>{
     let income=0,expense=0
     for (const row of rows) {
-      if (row.kind==='income') income+=row.amount
+      if (row.kind==='income' && !row.repayment) income+=row.amount
       if (row.kind==='expense') expense+=row.amount
-      if (row.kind==='refund') expense-=row.amount
+      if (row.kind==='refund' || row.repayment) expense-=row.amount
     }
     return '<div><dt>'+code+'</dt><dd>收入 '+fullMoney(income,code)+' · 淨支出 '+fullMoney(expense,code)+'</dd></div>'
   }).join('')+'</dl>'
@@ -312,13 +314,13 @@ function searchTotals(entries) {
 
 function transactionPage() {
   const entries=filterTransactions()
-  const title=advancedSearch?'跨月交易搜尋':prettyMonth(month)+'交易'
+  const title=advancedSearch?(advancedSearch.project?esc(projectName(advancedSearch.project))+' · 專案交易':'跨月交易搜尋'):prettyMonth(month)+'交易'
   const range=advancedSearch && (advancedSearch.from||advancedSearch.to)?
     '<p class="coverage-note">日期 '+esc(advancedSearch.from||'不限')+' 至 '+esc(advancedSearch.to||'不限')+'</p>':''
   return '<section class="panel main-panel"><div class="panel-head"><div><h2>'+title+'</h2><p id="result-count">'+entries.length+' 筆紀錄</p></div><div class="section-actions"><label class="search">'+icon('search',18)+'<input id="search" type="search" placeholder="搜尋店家或來源" aria-label="搜尋交易" value="'+esc(search)+'"></label>'+
     actionButton('advanced-search',advancedSearch?'編輯跨月條件':'跨月篩選')+
     (advancedSearch?actionButton('clear-advanced','回到單月'):'<a class="button" href="/api/export.csv?month='+month+'&amp;currency='+currency+'" download>匯出本月 CSV</a>')+
-    actionButton('import-csv','匯入 CSV')+(batchMode?'':actionButton('batch-toggle','選取多筆'))+'</div></div>'+range+'<div class="filters" aria-label="交易類型">'+[['all','全部'],...Object.entries(kinds)].map(([id,label])=>'<button data-action="filter" data-id="'+id+'" aria-pressed="'+(filter===id)+'">'+label+'</button>').join('')+'</div>'+
+    actionButton('import-csv','匯入 CSV')+(batchMode?'':actionButton('batch-toggle','選取多筆'))+'</div></div>'+range+'<div class="filters" aria-label="交易類型">'+[['all','全部'],...Object.entries(kinds),['repayment','代墊還款']].map(([id,label])=>'<button data-action="filter" data-id="'+id+'" aria-pressed="'+(filter===id)+'">'+label+'</button>').join('')+'</div>'+
     searchTotals(entries)+batchControls()+'<div class="transaction-list" id="transaction-results">'+(entries.length?batchRows(entries):blank('search','沒有符合的交易','試著調整日期、幣別或搜尋條件。'))+'</div>'+batchHistory()+'</section>'
 }
 
@@ -331,6 +333,8 @@ function advancedSearchForm() {
     option('category','分類',model.categories.map(item=>[item,item]))+
     option('source','來源',[...model.sources.map(item=>[item.id,item.name]),['manual','手動補登'],['csv','CSV 匯入']])+
     option('currency','幣別',model.currencies.map(item=>[item,item]))+
+    option('project','專案',model.projects.map(item=>[item.id,item.name]))+
+    formInput('tag','標籤',values.tag||'','maxlength="24"')+
     formInput('min','最低金額',values.min||'','inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" maxlength="16"')+
     formInput('max','最高金額',values.max||'','inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" maxlength="16"')+
     '</div><p>金額以各筆交易的原幣比對，搜尋結果依幣別加總。</p><div class="dialog-actions">'+submitLabel('套用篩選')+'</div></form>')
@@ -357,7 +361,7 @@ function render(focus = '') {
     return
   }
   if (!model) return
-  const main = { overview, transactions:transactionPage, bills:billsPage, recurring:recurringPage, reports:reportsPage, sources:sourcesPage, alerts:alertsPage, installments:installmentsPage, accounts:accountsPage, closing:closingPage, cashflow:cashflowPage, 'balance-checks':balanceChecksPage, annual:annualPage }[page()]()
+  const main = { overview, transactions:transactionPage, bills:billsPage, recurring:recurringPage, reports:reportsPage, sources:sourcesPage, alerts:alertsPage, installments:installmentsPage, accounts:accountsPage, closing:closingPage, cashflow:cashflowPage, 'balance-checks':balanceChecksPage, annual:annualPage, advances:advancesPage, projects:projectsPage }[page()]()
   app.innerHTML = navigation()+'<main id="main" class="workspace">'+header()+main+'</main>'
   if (focus) document.getElementById(focus)?.focus()
 }
@@ -493,27 +497,174 @@ function recurringPage() {
     (candidates||blank('check','目前沒有新的建議','累積連續月份的交易後會更新。'))+'</section></div>'
 }
 
+const projectName = id => model.projects.find(item=>item.id===id)?.name || ''
+const typeName = entry => entry.repayment?'代墊還款':kinds[entry.kind]
+const moneyInputAttrs='inputmode="decimal" maxlength="24" required'
+const detailPartFields = (operation,row={},code=currency,index=0) => '<div class="part-line" data-line>'+
+  (operation==='split'?selection('category','分類',model.categories.map(item=>[item,item]),row.category||model.categories[Math.min(index,model.categories.length-1)]):
+    '<input type="hidden" name="personId" value="'+esc(row.id||'')+'">'+formInput('personName','代墊對象',row.name||'','maxlength="60" required'))+
+  formInput('partAmount',operation==='split'?'拆分金額':'應還金額',fieldMoney(row.amount,code),moneyInputAttrs)+
+  actionButton('remove-part','移除')+'</div>'
+
+function detailEditor(id,operation) {
+  const entry=model.transactions.find(item=>item.id===id)
+  if (!entry) return
+  const advance=model.advances.find(item=>item.entry===id)
+  const split=operation==='split'
+  const rows=split?(entry.split?.parts || entry.splitDraft || [{ category:entry.category },{}]):(advance?.people || [{}])
+  const canRemove=split?(entry.split && !entry.split.inherited) || entry.splitStale:Boolean(advance)
+  dialogContent(split?'拆分交易':'設定代墊','<p>'+esc(entry.title)+' · '+fullMoney(entry.amount,entry.currency)+'</p>'+
+    '<form class="editor" data-form="'+operation+'" data-id="'+esc(id)+'" data-currency="'+entry.currency+'"><div class="part-list">'+
+    rows.map((row,index)=>detailPartFields(operation,row,entry.currency,index)).join('')+'</div>'+
+    '<div class="dialog-actions">'+actionButton('add-part',split?'新增拆分明細':'新增代墊對象')+'</div>'+
+    '<p>'+(split?'各分類金額須加總等於原交易金額。':'自己負擔的金額等於原交易扣除他人應還的金額。')+'</p>'+
+    '<div class="dialog-actions">'+(canRemove?actionButton(split?'delete-split':'delete-advance',split?'移除拆分':'移除代墊',id):'')+
+    submitLabel(split?'儲存拆分':'儲存代墊')+'</div></form>')
+}
+
+function advancesPage() {
+  const list=model.advances.map(item=>'<button type="button" class="fixed-row" data-action="show-advance" data-id="'+esc(item.entry)+'">'+
+    '<span class="transaction-icon '+(item.remaining?'peach':'mint')+'">'+icon('transactions',18)+'</span><span><strong>'+esc(item.title)+'</strong><small>'+
+    item.day+' · '+item.people.length+' 位代墊對象'+(item.invalid || item.staleLinks.length?' · 有待確認資料':'')+'</small></span>'+
+    '<span class="fixed-amount"><strong>'+fullMoney(item.remaining,item.currency)+'</strong><small>'+(item.remaining?'尚待收回':'已收齊')+'</small></span>'+icon('right',16)+'</button>').join('')
+  return '<section class="panel main-panel"><div class="panel-head"><div><h2>應收代墊</h2><p>收到還款時可配對入帳或補登。</p></div>'+
+    link('transactions','前往交易')+'</div>'+(list||blank('transactions','尚無代墊紀錄','打開任一支出明細，即可設定代墊。'))+'</section>'
+}
+
+function showAdvance(id) {
+  const advance=model.advances.find(item=>item.entry===id)
+  if (!advance) return
+  const people=advance.people.map(person=>'<section class="advance-person"><h3>'+esc(person.name)+'</h3><p>應還 '+fullMoney(person.amount,advance.currency)+
+    ' · 已收 '+fullMoney(person.received,advance.currency)+' · 待收 '+fullMoney(person.remaining,advance.currency)+'</p>'+
+    person.transactions.map(repayment=>'<div class="statement-row import-history-row"><span><strong>'+esc(repayment.title)+'</strong><small>'+
+      repayment.day+' · '+fullMoney(repayment.amount,advance.currency)+'</small></span>'+
+      actionButton('unlink-repayment','解除配對',repayment.linkId)+'</div>').join('')+
+    (!advance.invalid && person.remaining?'<div class="dialog-actions">'+actionButton('link-repayment','配對入帳',person.id)+
+      actionButton('manual-repayment','補登還款',person.id)+'</div>':'')+'</section>').join('')
+  dialogContent(advance.title+' · 代墊',kv([
+    ['原交易',fullMoney(advance.amount,advance.currency)],
+    ['自己負擔',advance.ownAmount===null?'需重新確認':fullMoney(advance.ownAmount,advance.currency)],
+    ['已收款',fullMoney(advance.received,advance.currency)],['待收款',fullMoney(advance.remaining,advance.currency)]
+  ])+(advance.invalid?'<p class="issue-message">原交易類型、幣別或金額已變動，請重新確認代墊。</p>':'')+people+
+    (advance.staleLinks.length?'<h3>待檢查的還款配對</h3>'+advance.staleLinks.map(item=>'<div class="statement-row import-history-row"><strong>'+
+      esc(item.title)+'</strong>'+actionButton('unlink-repayment','解除配對',item.id)+'</div>').join(''):'')+
+    '<div class="dialog-actions">'+actionButton('transaction','查看原交易',id)+actionButton('edit-advance','編輯代墊',id,true)+'</div>')
+}
+
+function repaymentForm(personId,manual) {
+  const advance=model.advances.find(item=>item.people.some(person=>person.id===personId))
+  const person=advance?.people.find(item=>item.id===personId)
+  if (!person || !person.remaining) return
+  const candidates=model.transactions.filter(entry=>['income','unclassified'].includes(entry.kind) && !entry.repayment &&
+    entry.currency===advance.currency && entry.day>=advance.day && entry.day<=model.today && entry.amount<=person.remaining)
+  dialogContent(manual?'補登還款':'配對入帳','<p>'+esc(person.name)+' · 待收 '+fullMoney(person.remaining,advance.currency)+'</p>'+
+    (manual || candidates.length?'<form class="editor" data-form="repayment" data-original="'+esc(advance.entry)+'" data-person="'+esc(personId)+'" data-mode="'+(manual?'manual':'linked')+'">'+
+      (manual?formInput('day','收款日期',model.today,'type="date" min="'+advance.day+'" max="'+model.today+'" required')+
+      formInput('amount','實收金額',fieldMoney(person.remaining,advance.currency),moneyInputAttrs):
+      selection('id','入帳紀錄',candidates.map(item=>[item.id,item.day+' · '+item.title+' · '+fullMoney(item.amount,item.currency)]),candidates[0]?.id))+
+      '<div class="dialog-actions">'+submitLabel(manual?'儲存還款':'確認還款配對')+'</div></form>':
+      '<p class="coverage-note">找不到符合幣別、日期和待收金額的入帳。</p><div class="dialog-actions">'+actionButton('manual-repayment','補登還款',personId)+'</div>'))
+}
+
+function accountRulesPanel() {
+  const count=Object.keys(model.accounts.suggestions).length
+  const rows=model.accountRules.map(rule=>'<button type="button" class="rule-row" data-action="edit-account-rule" data-id="'+esc(rule.id)+'">'+
+    '<span class="transaction-icon lilac">'+icon('transactions',17)+'</span><span><strong>'+esc(rule.name)+'</strong><small>'+
+    [rule.source?sourceName(rule.source):'',rule.card?'•••• '+rule.card:'',rule.template?model.csvTemplates.find(item=>item.id===rule.template)?.name:'',accountName(rule.account)]
+      .filter(Boolean).map(esc).join(' · ')+'</small></span><em class="bill-status '+(rule.enabled?'payment-paid':'')+'">'+(rule.enabled?'已啟用':'已停用')+
+    '</em>'+icon('right',16)+'</button>').join('')
+  return '<section class="panel main-panel data-panel"><div class="panel-head"><div><h2>自動歸戶規則</h2><p>'+
+    (count?count+' 筆有多個候選帳戶或方向，請在未歸戶交易中確認。':'使用來源、卡片或 CSV 範本對應帳戶。')+'</p></div>'+
+    (model.accounts.accounts.length?actionButton('new-account-rule','新增歸戶規則','',true):'')+'</div>'+
+    (rows||blank('transactions','尚未建立歸戶規則','建立帳戶和規則後，唯一符合的交易會自動歸戶。'))+'</section>'
+}
+
+function accountRuleForm(id='') {
+  const rule=model.accountRules.find(item=>item.id===id)
+  if (id && !rule) return
+  const options=(key,label,choices,value)=>'<label><span>'+label+'</span><select name="'+key+'">'+renderOptions([['','不限制'],...choices],value||'')+'</select></label>'
+  dialogContent(rule?'編輯歸戶規則':'新增歸戶規則','<form class="editor" data-form="account-rule" data-id="'+esc(id)+'"><div class="editor-grid">'+
+    formInput('name','規則名稱',rule?.name||'','maxlength="120" required')+
+    selection('account','目標帳戶',model.accounts.accounts.map(item=>[item.id,item.name+' · '+item.currency]),rule?.account||model.accounts.accounts[0]?.id)+
+    options('source','來源（選填）',[...model.sources.map(item=>[item.id,item.name]),['csv','CSV 匯入']],rule?.source)+
+    formInput('card','卡片末四碼（選填）',rule?.card||'','inputmode="numeric" pattern="[0-9]{4}" maxlength="4"')+
+    options('template','CSV 範本（選填）',model.csvTemplates.map(item=>[item.id,item.name]),rule?.template)+
+    '<label><span>符合規則的轉帳</span><select name="transfer">'+renderOptions([['','不自動歸戶'],['out','歸為轉出'],['in','歸為轉入']],rule?.transfer||'')+'</select></label>'+
+    '</div><p>至少指定來源、卡片末四碼或 CSV 範本之一。所有已指定條件都須符合，手動歸戶優先。規則會重新計算既有及後續同步的交易。</p>'+
+    '<label class="editor-check"><input type="checkbox" name="enabled" '+(rule?.enabled===false?'':'checked')+'><span>啟用規則</span></label>'+
+    '<div class="dialog-actions">'+(rule?actionButton('delete-account-rule','移除規則',id):'')+submitLabel('儲存歸戶規則')+'</div></form>')
+}
+
+function projectsPage() {
+  const rows=model.projects.map(project=>'<button type="button" class="fixed-row" data-action="show-project" data-id="'+esc(project.id)+'">'+
+    '<span class="transaction-icon lilac">'+icon('shop',18)+'</span><span><strong>'+esc(project.name)+'</strong><small>'+project.count+' 筆交易</small></span>'+
+    '<span class="fixed-amount">'+Object.entries(project.totals).map(([code,item])=>'<strong>'+fullMoney(item.expense,code)+'</strong>').join('')+
+    '<small>淨支出</small></span>'+icon('right',16)+'</button>').join('')
+  return '<section class="panel main-panel"><div class="panel-head"><div><h2>跨月專案</h2><p>用專案彙整跨月交易，也可在交易頁依標籤篩選。</p></div>'+
+    actionButton('new-project','新增專案','',true)+'</div>'+(rows||blank('shop','尚未建立專案','可建立旅遊、搬家等專案，並從交易明細加入。'))+'</section>'
+}
+
+function projectForm(id='') {
+  const project=model.projects.find(item=>item.id===id)
+  if (id && !project) return
+  dialogContent(project?'編輯專案':'新增專案','<form class="editor" data-form="project" data-id="'+esc(id)+'">'+
+    formInput('name','專案名稱',project?.name||'','maxlength="80" required')+
+    '<label><span>專案備註</span><textarea name="notes" rows="3" maxlength="500">'+esc(project?.notes||'')+'</textarea></label>'+
+    '<div class="dialog-actions">'+(project?actionButton('delete-project','移除專案',id):'')+submitLabel('儲存專案')+'</div></form>')
+}
+
+function showProject(id) {
+  const project=model.projects.find(item=>item.id===id)
+  if (!project) return
+  const rows=model.transactions.filter(entry=>entry.project===id)
+  dialogContent(project.name,(project.notes?'<p>'+esc(project.notes)+'</p>':'')+kv([
+    ['交易數量',String(project.count)],...Object.entries(project.totals).map(([code,sum])=>[code+' 淨支出',fullMoney(sum.expense,code)])
+  ])+rows.slice(0,12).map(transactionRow).join('')+
+    '<div class="dialog-actions">'+actionButton('project-search','查看專案交易',id)+actionButton('edit-project','編輯專案',id,true)+'</div>')
+}
+
+function labelsForm(id) {
+  const entry=model.transactions.find(item=>item.id===id)
+  if (!entry) return
+  dialogContent('交易標籤與專案','<form class="editor" data-form="transaction-labels" data-id="'+esc(id)+'">'+
+    '<label><span>所屬專案</span><select name="project">'+renderOptions([['','不加入專案'],...model.projects.map(item=>[item.id,item.name])],entry.project||'')+'</select></label>'+
+    formInput('tags','標籤，以逗號分隔',(entry.tags||[]).join('，'),'maxlength="220"')+
+    '<div class="dialog-actions">'+submitLabel('儲存標籤與專案')+'</div></form>')
+}
+
 function showTransaction(id) {
   const entry = model.transactions.find(row=>row.id===id)
   if (!entry) return
   const original = model.transactions.find(row=>row.id===entry.originalId)
   const manual = isLocalTransaction(entry)
   const assignment=model.accounts.assignments[entry.id]
+  const advance=model.advances.find(item=>item.entry===entry.id)
+  const splitRows=entry.split?.parts || entry.repayment?.parts
   const previous = entry.correction && Object.entries(entry.correction).map(([key,value])=>{
     const labels={ amount:'原始金額',title:'原始說明',day:'原始交易日',category:'原始分類',kind:'原始類型',card:'原始卡片末四碼',currency:'原始幣別' }
     return [labels[key],key==='amount'?fullMoney(value,entry.correction.currency || entry.currency):key==='kind'?kinds[value]:value||'無']
   })
   dialogContent(entry.title,kv([
-    ['金額',fullMoney(entry.amount,entry.currency)],['交易日期',entry.day],['類型',kinds[entry.kind]],
-    ...(assignment?[['歸屬帳戶',accountName(assignment.account)+(entry.kind==='transfer'?(assignment.direction==='in'?' · 轉入':' · 轉出'):'')]]:[]),
+    ['金額',fullMoney(entry.amount,entry.currency)],['交易日期',entry.day],['類型',typeName(entry)],
+    ...(assignment?[['歸屬帳戶',accountName(assignment.account)+(assignment.method==='rule'?' · 規則':'')+(entry.kind==='transfer'?(assignment.direction==='in'?' · 轉入':' · 轉出'):'')]]:[]),
     ...(['expense','refund'].includes(entry.kind)?[['分類',entry.category]]:[]),
+    ...(entry.project?[['專案',projectName(entry.project)]]:[]),
+    ...(entry.tags?.length?[['標籤',entry.tags.join('、')]]:[]),
+    ...(entry.repayment?[['還款人',entry.repayment.person]]:[]),
     ...(entry.card?[['卡片末四碼',entry.card]]:[]),...(entry.reference?[['參考號',entry.reference]]:[]),
     ...(original?[['原交易',original.title+' · '+original.day]]:[]),
     ...(entry.categoryRule && !Object.hasOwn(entry.correction || {},'category')?[['分類來源','自訂規則 · '+(model.categoryRules.find(item=>item.id===entry.categoryRule.id)?.keyword || '')]]:[]),
     ...(previous || [])
-  ])+'<h3>來源證據</h3><ul class="evidence">'+entry.evidence.map(item=>'<li>'+icon(item.statement?'bill':item.source==='manual'?'transactions':'inbox',17)+'<div><strong>'+esc(sourceName(item.source))+(['manual','csv'].includes(item.source)?'':' · '+(item.statement?'電子帳單':'交易通知'))+'</strong><small>'+esc(item.id)+'</small></div></li>').join('')+'</ul>'+
+  ])+(splitRows?'<h3>'+(entry.repayment?'沖減支出分類':'拆分明細')+'</h3>'+kv(splitRows.map(row=>[esc(row.category),fullMoney(row.amount,entry.currency)])):'')+
+  (entry.splitStale?'<p class="issue-message">原交易已變動，請重新確認拆分。</p>':'')+
+  (model.accounts.suggestions[entry.id]?'<p class="issue-message">有多個歸戶建議，請手動確認帳戶。</p>':'')+
+  '<h3>來源證據</h3><ul class="evidence">'+entry.evidence.map(item=>'<li>'+icon(item.statement?'bill':item.source==='manual'?'transactions':'inbox',17)+'<div><strong>'+esc(sourceName(item.source))+(['manual','csv'].includes(item.source)?'':' · '+(item.statement?'電子帳單':'交易通知'))+'</strong><small>'+esc(item.id)+'</small></div></li>').join('')+'</ul>'+
   '<div class="dialog-actions">'+(entry.flagged || entry.kind==='unclassified'?'<a class="button" href="#sources" data-action="close">前往核對</a>':'')+
   (entry.kind!=='unclassified'?actionButton('assign-account','設定歸屬帳戶',entry.id):'')+
+  actionButton('edit-labels','標籤與專案',entry.id)+
+  ((['expense','refund'].includes(entry.kind) || entry.splitStale) && !entry.repayment?actionButton('edit-split','拆分交易',entry.id):'')+
+  (advance?actionButton('show-advance','查看代墊',entry.id):entry.kind==='expense'?actionButton('edit-advance','設定代墊',entry.id):'')+
+  (entry.repayment?actionButton('show-advance','查看原代墊',entry.repayment.original):'')+
   (entry.correction?actionButton('reset-transaction','還原來源欄位',entry.id):'')+
   actionButton('edit-transaction',manual?'編輯交易':'更正交易',entry.id,true)+'</div>')
 }
@@ -548,7 +699,7 @@ function accountsPage() {
     '<section class="panel main-panel data-panel"><div class="panel-head"><div><h2>尚未歸戶的交易</h2><p>'+data.unassigned.length+' 筆在帳戶涵蓋期間內，未計入帳戶餘額。</p></div>'+
     link('transactions','查看交易')+'</div>'+
     (missing.length?missing.map(transactionRow).join(''):blank('check','目前沒有未歸戶交易','新增帳戶後，可在此查看待歸戶的紀錄。'))+
-    (data.unassigned.length>accountListLimit?'<div class="dialog-actions">'+actionButton('more-unassigned','顯示更多')+'</div>':'')+'</section></div>'
+    (data.unassigned.length>accountListLimit?'<div class="dialog-actions">'+actionButton('more-unassigned','顯示更多')+'</div>':'')+'</section>'+accountRulesPanel()+'</div>'
 }
 
 function accountForm(id='') {
@@ -573,9 +724,12 @@ function assignAccountForm(id) {
   if (!entry || entry.kind==='unclassified') return
   const choices=model.accounts.accounts.filter(item=>item.currency===entry.currency && item.opened<=entry.day)
   const assignment=model.accounts.assignments[id]
+  const selected=model.accounts.skipped.includes(id)?'skip':assignment?.method==='rule'?'':assignment?.account||choices[0]?.id
+  const suggestions=model.accounts.suggestions[id]
   dialogContent('設定交易歸屬','<p>'+esc(entry.title)+' · '+entry.day+' · '+fullMoney(entry.amount,entry.currency)+'</p>'+
+    (suggestions?'<p class="coverage-note">規則建議 '+suggestions.map(item=>esc(accountName(item.account))+(entry.kind==='transfer'?(item.direction==='in'?'（轉入）':'（轉出）'):'')).join('、')+'</p>':'')+
     (choices.length?'<form class="editor" data-form="assign-account" data-id="'+esc(id)+'"><div class="editor-grid">'+
-    '<label><span>帳戶</span><select name="account">'+renderOptions([['','不歸戶'],...choices.map(item=>[item.id,item.name])],assignment?.account||choices[0].id)+'</select></label>'+
+    '<label><span>帳戶</span><select name="account">'+renderOptions([['','依規則判斷'],['skip','不歸戶（略過規則）'],...choices.map(item=>[item.id,item.name])],selected)+'</select></label>'+
     (entry.kind==='transfer'?selection('direction','轉帳方向',[['out','轉出'],['in','轉入']],assignment?.direction||'out'):'')+
     '</div><div class="dialog-actions">'+submitLabel('儲存歸屬')+'</div></form>':'<p class="coverage-note">需要同幣別且期初日期不晚於這筆交易的帳戶。</p><div class="dialog-actions"><a class="button" href="#accounts" data-action="close">前往帳戶</a></div>'))
 }
@@ -697,9 +851,9 @@ function mappingForm(mapping={},selected='') {
     '<div class="dialog-actions">'+actionButton('import-csv','重新選檔')+submitLabel('預覽對應結果')+'</div></form>')
 }
 
-function showImportPreview(preview,mapping) {
+function showImportPreview(preview,mapping,templateId='') {
   if (preview.login) { model=preview; dialog.close(); render(); return }
-  csvPreview={ ...csvFile,...preview,mapping }
+  csvPreview={ ...csvFile,...preview,mapping,templateId }
   const counts=Object.fromEntries(['ready','duplicate','error'].map(status=>[status,preview.rows.filter(row=>row.status===status).length]))
   const rows=preview.rows.map(row=>{
     const { entry }=row
@@ -745,13 +899,19 @@ async function previewMapping(fields,form) {
   try {
     const preview=await api('/api/import/preview',{ csv:csvFile.csv,mapping })
     if (!form.isConnected || !dialog.open) return
+    let templateId=form.querySelector('#csv-template')?.value || ''
+    const saved=model.csvTemplates.find(item=>item.id===templateId)?.mapping
+    if (saved && (['mode','dateFormat','defaultCurrency'].some(key=>saved[key]!==mapping[key]) ||
+      Object.keys(saved.columns).length!==Object.keys(mapping.columns).length ||
+      Object.entries(saved.columns).some(([key,value])=>mapping.columns[key]!==value))) templateId=''
     if (templateName.trim() && !preview.login) {
       const next=await api('/api/csv-template',{ name:templateName,mapping })
       if (next.login) { model=next; dialog.close(); render(); return }
       model.csvTemplates=next.csvTemplates
+      templateId=next.csvTemplates.find(item=>item.name===templateName.trim())?.id || ''
       notify('已儲存銀行 CSV 範本')
     }
-    if (form.isConnected && dialog.open) showImportPreview(preview,mapping)
+    if (form.isConnected && dialog.open) showImportPreview(preview,mapping,templateId)
   } catch (error) { notify(error.message) }
   finally { submit.disabled=false }
 }
@@ -1019,6 +1179,39 @@ document.addEventListener('click',event=>{
   if (action==='next') shiftMonth(1)
   if (action==='filter') { filter=id; batchSelection.clear(); render(); app.querySelector('[data-action="filter"][data-id="'+id+'"]')?.focus() }
   if (action==='transaction') showTransaction(id)
+  if (action==='edit-split' || action==='edit-advance') detailEditor(id,action==='edit-split'?'split':'advance')
+  if (action==='add-part') {
+    const form=target.closest('form')
+    const list=form.querySelector('.part-list')
+    if (list.children.length>=12) { notify('每筆最多 12 行'); return }
+    list.insertAdjacentHTML('beforeend',detailPartFields(form.dataset.form,{},form.dataset.currency,list.children.length))
+    list.lastElementChild.querySelector('select, input:not([type="hidden"])')?.focus()
+  }
+  if (action==='remove-part') {
+    const line=target.closest('[data-line]')
+    const form=line.closest('form')
+    const minimum=form.dataset.form==='split'?2:1
+    if (line.parentElement.children.length<=minimum) { notify('至少需保留 '+minimum+' 行'); return }
+    line.remove()
+  }
+  if (action==='delete-split') mutate('/api/transaction-split',{ id,action:'delete' },'已移除拆分')
+  if (action==='delete-advance') mutate('/api/advance',{ id,action:'delete' },'已移除代墊')
+  if (action==='show-advance') showAdvance(id)
+  if (action==='link-repayment' || action==='manual-repayment') repaymentForm(id,action==='manual-repayment')
+  if (action==='unlink-repayment') mutate('/api/repayment',{ id,action:'delete' },'已解除還款配對')
+  if (action==='new-account-rule' || action==='edit-account-rule') accountRuleForm(id)
+  if (action==='delete-account-rule') mutate('/api/account-rule',{ id,action:'delete' },'已移除歸戶規則')
+  if (action==='new-project' || action==='edit-project') projectForm(id)
+  if (action==='show-project') showProject(id)
+  if (action==='delete-project') dialogContent('移除專案？','<p>交易及標籤會保留，這個專案的歸屬會清除。</p><div class="dialog-actions">'+actionButton('confirm-project-delete','確認移除',id,true)+'</div>')
+  if (action==='confirm-project-delete') mutate('/api/project',{ id,action:'delete' },'已移除專案')
+  if (action==='project-search') {
+    advancedSearch={ project:id }
+    search=''
+    filter='all'
+    location.hash='transactions'
+  }
+  if (action==='edit-labels') labelsForm(id)
   if (action==='bill') showBill(id)
   if (action==='new-transaction' || action==='edit-transaction') transactionForm(id)
   if (action==='reset-transaction') mutate('/api/transaction',{ id, action:'reset' },'已還原來源欄位')
@@ -1106,12 +1299,26 @@ document.addEventListener('submit',async event=>{
     render('search')
   }
   const simpleMutations={
-    account:['/api/account','已儲存帳戶'], 'assign-account':['/api/account-assignment','已更新交易歸屬'], goal:['/api/savings-goal','已儲存儲蓄目標']
+    account:['/api/account','已儲存帳戶'], 'assign-account':['/api/account-assignment','已更新交易歸屬'], goal:['/api/savings-goal','已儲存儲蓄目標'],
+    project:['/api/project','已儲存專案'], 'transaction-labels':['/api/transaction-labels','已儲存標籤與專案']
   }
   if (Object.hasOwn(simpleMutations,form.dataset.form)) {
     const [route,success]=simpleMutations[form.dataset.form]
     mutate(route,{ ...Object.fromEntries(fields),id:form.dataset.id },success)
   }
+  if (form.dataset.form==='split' || form.dataset.form==='advance') {
+    const amounts=fields.getAll('partAmount')
+    const split=form.dataset.form==='split'
+    const rows=split?fields.getAll('category').map((category,index)=>({ category,amount:amounts[index] })):
+      fields.getAll('personName').map((name,index)=>({ name,id:fields.getAll('personId')[index],amount:amounts[index] }))
+    mutate(split?'/api/transaction-split':'/api/advance',{ id:form.dataset.id,[split?'parts':'shares']:rows },split?'已儲存拆分':'已儲存代墊')
+  }
+  if (form.dataset.form==='repayment') mutate('/api/repayment',{
+    ...Object.fromEntries(fields), mode:form.dataset.mode,original:form.dataset.original,person:form.dataset.person
+  },'已記錄代墊還款')
+  if (form.dataset.form==='account-rule') mutate('/api/account-rule',{
+    ...Object.fromEntries(fields), id:form.dataset.id,enabled:fields.has('enabled')
+  },'已儲存歸戶規則')
   if (form.dataset.form==='transaction-batch') mutate('/api/transaction-batch',{ ...Object.fromEntries(fields),operation:form.dataset.operation,ids:[...batchSelection] },'已批次更新交易')
   if (form.dataset.form==='balance-check') mutate('/api/balance-check',{ ...Object.fromEntries(fields),id:form.dataset.id },'已儲存餘額核對')
   if (form.dataset.form==='pair-transfer') mutate('/api/account-pair',{ out:form.dataset.id,into:fields.get('into') },'已配對轉帳')
@@ -1121,7 +1328,7 @@ document.addEventListener('submit',async event=>{
   if (form.dataset.form==='import-confirm' && csvPreview) {
     const lines=fields.getAll('line').map(Number)
     if (!lines.length) { notify('請選取要匯入的資料列'); return }
-    mutate('/api/import/commit',{ csv:csvPreview.csv,name:csvPreview.name,version:csvPreview.version,attempt:csvPreview.attempt,mapping:csvPreview.mapping,lines },'已匯入資料')
+    mutate('/api/import/commit',{ csv:csvPreview.csv,name:csvPreview.name,version:csvPreview.version,attempt:csvPreview.attempt,mapping:csvPreview.mapping,templateId:csvPreview.templateId,lines },'已匯入資料')
   }
   if (form.dataset.form==='installment') {
     mutate('/api/installment',{ ...Object.fromEntries(fields),id:form.dataset.id },'已儲存分期計畫')

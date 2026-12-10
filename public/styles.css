@@ -418,3 +418,10 @@ button.fixed-row:hover,button.statement-row:hover { background:#faf9ff }
 .annual-month:hover { text-decoration:underline }
 .annual-category>strong { font-size:12px }
 @media (max-width:660px) { .annual-layout { grid-template-columns:minmax(0,1fr) } }
+
+.part-list { display:grid; gap:9px }
+.part-line { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,.8fr) auto; gap:7px; align-items:end; padding:7px 0; border-bottom:1px solid var(--line) }
+.part-line .button { padding-inline:8px; min-height:35px; font-size:11px }
+.advance-person { border-top:1px solid var(--line); padding:9px 0 }
+.advance-person h3 { margin-top:0 }
+.advance-person .dialog-actions { margin-top:8px }

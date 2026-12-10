@@ -38,6 +38,7 @@ export function applyBatch(state,view,input,today,now=new Date()) {
     const aliases=aliasesFor(entry)
     if (operation==='category') {
       requireInput(reportableKind(entry.kind),'批次分類只支援支出與退款')
+      requireInput(!entry.split && !entry.repayment,'請從明細修改已拆分或已配對代墊還款的交易')
       if (entry.category===input.category) continue
       if (localSources.has(entry.source)) {
         update('manual',entry.id,{ ...state.manual[entry.id],category:input.category })
@@ -49,7 +50,8 @@ export function applyBatch(state,view,input,today,now=new Date()) {
     } else {
       const next=assignmentFor(state,entry,input,today)
       const existing=accounts.assignments[entry.id]
-      if (isDeepStrictEqual(existing,next) && aliases.every(id=>id===entry.id || !state.accountAssignments?.[id])) continue
+      if ((!existing?.method && isDeepStrictEqual(existing,next) && aliases.every(id=>id===entry.id || !state.accountAssignments?.[id])) &&
+          !(next===undefined && state.accountAssignments?.[entry.id]?.blocked)) continue
       requireInput(!paired.has(entry.id),'已有配對的轉帳請先解除配對')
       for (const [id,pair] of Object.entries(state.accountPairs || {})) {
         if (!removedPairs.has(id) && (aliases.includes(pair.out) || aliases.includes(pair.into))) {

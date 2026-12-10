@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { createServer } from 'node:http'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs'
@@ -12,6 +13,8 @@ import { csvMappingInput, describeCsv, financeAlerts, installmentInput, installm
 
 import { accountInput, accountView, assignmentFor, balanceCheckInput, cashflowView, closeView, entryAliases, goalInput, monthPattern } from './accounts.js'
 
+import { changeAccountRule, changeAdvance, changeLabels, changeProject, changeRepayment, changeSplit, detachDetails } from './details-actions.js'
+import { projectSummary } from './transaction-details.js'
 import { addBatchRecord, applyBatch, undoBatch } from './transaction-workspace.js'
 
 const env = process.env
@@ -166,15 +169,15 @@ function updateTransaction(input,today) {
     requireInput(editable,'只有手動補登或 CSV 匯入的交易可以刪除')
     const manual={ ...state.manual }
     delete manual[entry.id]
-    persist({ manual,edits,...detachAccounts(new Set([entry.id])) })
+    persist({ manual,edits,...detachAccounts(new Set([entry.id])),...detachDetails(state,new Set([entry.id])) })
   } else if (input.action==='reset') {
     requireInput(entry.correction,'這筆交易沒有手動更正')
     persist({ edits })
   } else {
     const fields = transactionInput(input,today,(entry.kind==='unclassified' || entry.correction?.kind==='unclassified') ? transactionKinds : undefined)
     if (editable) {
-      const importId=state.manual[entry.id]?.importId
-      persist({ manual:{ ...state.manual,[entry.id]:{ ...fields,...(importId?{ importId }:{}) } },edits })
+      const { importId,templateId }=state.manual[entry.id] || {}
+      persist({ manual:{ ...state.manual,[entry.id]:{ ...fields,...(importId?{ importId }:{}),...(templateId?{ templateId }:{}) } },edits })
     } else {
       const patch = Object.fromEntries(Object.entries(fields).filter(([key,value])=>value!==(entry.correction?.[key] ?? entry[key]) || (key==='category' && Object.hasOwn(entry.correction || {},key))))
       if (Object.keys(patch).length) edits[entry.id]={ updated:new Date().toISOString(), fields:patch }
@@ -236,7 +239,7 @@ function updateCategoryRule(input) {
 function importCsv(input) {
   requireInput(typeof input.attempt==='string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(input.attempt),'請先預覽 CSV')
   const id='import-'+input.attempt
-  const receipt=hash(JSON.stringify([input.version,input.lines])).toString('hex')
+  const receipt=hash(JSON.stringify(input.templateId?[input.version,input.lines,input.templateId]:[input.version,input.lines])).toString('hex')
   const previous=state.importBatches?.[id]
   if (previous) {
     requireInput(!previous.undone && receipt===previous.receipt,'此預覽已使用，請重新預覽')
@@ -247,12 +250,18 @@ function importCsv(input) {
   requireInput(Array.isArray(input.lines) && input.lines.length && new Set(input.lines).size===input.lines.length,'請選取要匯入的資料列')
   const byLine=new Map(preview.rows.map(row=>[row.line,row]))
   const selected=input.lines.map(line=>byLine.get(line))
+  const templateId=input.templateId
+  if (templateId) {
+    const template=Object.hasOwn(state.csvTemplates || {},templateId) && state.csvTemplates[templateId]
+    requireInput(template && input.mapping && isDeepStrictEqual(template.mapping,csvMappingInput(input.mapping)),
+      '欄位範本已變動，請重新選取範本及預覽')
+  }
   requireInput(selected.every(row=>row?.entry),'無法匯入未通過驗證的資料列')
   const name=typeof input.name==='string'?input.name.trim().slice(0,120):''
   const manual={ ...state.manual }
   const ids=selected.map(row=>{
     const entryId='manual-'+randomUUID()
-    manual[entryId]={ ...row.entry,importId:id }
+    manual[entryId]={ ...row.entry,importId:id,...(templateId?{ templateId }:{}) }
     return entryId
   })
   persist({ manual, importBatches:{ ...state.importBatches,[id]:{ name:name || '交易 CSV',created:new Date().toISOString(),ids,undone:false,receipt } } })
@@ -269,7 +278,7 @@ function undoImport(id) {
   for (const key of removed) { delete manual[key]; delete edits[key] }
   for (const key of Object.keys(decisions)) if (key.split('|').some(entryId=>removed.has(entryId))) delete decisions[key]
   const statementDecisions=Object.fromEntries(Object.entries(state.statementDecisions || {}).filter(([,value])=>!removed.has(value)))
-  persist({ manual,edits,decisions,statementDecisions,...detachAccounts(removed),importBatches:{ ...state.importBatches,[id]:{ ...batch,undone:true } } })
+  persist({ manual,edits,decisions,statementDecisions,...detachAccounts(removed),...detachDetails(state,removed),importBatches:{ ...state.importBatches,[id]:{ ...batch,undone:true } } })
   return removed.size
 }
 
@@ -292,6 +301,7 @@ function updateAccount(input,today) {
   const checks=input.id?Object.values(state.balanceChecks || {}).filter(check=>check.account===input.id):[]
   if (input.action==='delete') {
     requireInput(!checks.length,'請先移除帳戶的餘額核對紀錄')
+    requireInput(!Object.values(state.accountRules || {}).some(rule=>rule.account===input.id),'請先移除帳戶使用的歸戶規則')
     requireInput(existing && !assigned.length,'請先移除帳戶的交易歸屬')
     delete accounts[input.id]
     const accountAssignments=Object.fromEntries(Object.entries(state.accountAssignments || {}).filter(([,value])=>value.account!==input.id))
@@ -395,6 +405,7 @@ function updateCsvTemplate(input) {
   if (input.id) requireInput(Object.hasOwn(csvTemplates,input.id),'找不到欄位範本')
   if (input.action==='delete') {
     requireInput(input.id,'找不到可移除的欄位範本')
+    requireInput(!Object.values(state.accountRules || {}).some(rule=>rule.template===input.id),'請先移除使用此範本的歸戶規則')
     delete csvTemplates[input.id]
   } else {
     const name=typeof input.name==='string'?input.name.trim():''
@@ -477,6 +488,8 @@ function snapshot() {
   }))
   return {
     ...view, reports, sources, importBatches, accounts, monthlyCloses,csvTemplates,batchOperations,
+    projects:projectSummary(state.projects,view.transactions),
+    accountRules:Object.entries(state.accountRules || {}).map(([id,rule])=>({ ...rule,id })),
     cashflow:cashflowView(view,accounts,installments,state.cashGoals,today),installments, pushKey:push?.publicKey || null, alerts:alertsView(today,view,reports,sources),
     categoryRules:sortedRules(state.categoryRules), ...recurringView(view.transactions,state.subscriptions,today), currencies:Object.keys(zones), categories,
     demo:!real, connected:!real || Boolean(state.refresh), today
@@ -580,6 +593,18 @@ const server = createServer(async (request,response) => {
         return data(response,{ ...snapshot(), restore:{ added,retained } })
       } else if (path === '/api/transaction') {
         updateTransaction(input,localDate())
+      } else if (path === '/api/transaction-split') {
+        persist(changeSplit(state,ledger(state),input))
+      } else if (path === '/api/advance') {
+        persist(changeAdvance(state,ledger(state),input))
+      } else if (path === '/api/repayment') {
+        persist(changeRepayment(state,ledger(state),input,localDate()))
+      } else if (path === '/api/account-rule') {
+        persist(changeAccountRule(state,input))
+      } else if (path === '/api/project') {
+        persist(changeProject(state,input))
+      } else if (path === '/api/transaction-labels') {
+        persist(changeLabels(state,ledger(state),input))
       } else if (path === '/api/bill-payment') {
         updateBill(input,localDate())
       } else if (path === '/api/push') {

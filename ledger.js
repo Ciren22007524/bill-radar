@@ -1,3 +1,5 @@
+import { decorateTransactions } from './transaction-details.js'
+
 export const zones = { TWD: 2, JPY: 0, KRW: 0, USD: 2, EUR: 2, HKD: 2, GBP: 2, CNY: 2, SGD: 2, AUD: 2 }
 export const categories = ['餐飲美食', '生活購物', '交通出行', '娛樂訂閱', '居家帳務', '其他支出']
 
@@ -201,7 +203,7 @@ export function ledger(state) {
   const transactions = [...groups.values()].map(group => {
     const entry = {
       ...group[0],
-      evidence:group.map(item => ({ id:item.mail || item.id, entryId:item.id, source:item.source, statement:item.statement })),
+      evidence:group.map(item => ({ id:item.mail || item.id, entryId:item.id, source:item.source, statement:item.statement, ...(item.card?{ card:item.card }:{}), ...(item.templateId?{ templateId:item.templateId }:{}) })),
       flagged:group.some(item => flagged.has(item.id))
     }
     if (entry.kind === 'unclassified' && state.classifications?.[entry.id]) entry.kind = state.classifications[entry.id]
@@ -221,7 +223,6 @@ export function ledger(state) {
       entry.correction = Object.fromEntries(Object.keys(edit.fields).map(key => [key,entry[key]]))
       Object.assign(entry,edit.fields)
     }
-    if (entry.kind === 'unclassified') review.push({ type:'classification', entry, options:[] })
     return entry
   })
   for (const entry of transactions.filter(item => item.kind === 'refund' && item.original)) {
@@ -236,6 +237,8 @@ export function ledger(state) {
       else entry.category = originals[0].category
     }
   }
+  const advances = decorateTransactions(transactions,state)
+  for (const entry of transactions) if (entry.kind==='unclassified') review.push({ type:'classification', entry, options:[] })
   transactions.sort((a,b) => b.day.localeCompare(a.day) || (b.time || 0)-(a.time || 0))
   const statementsByMail = Map.groupBy(statements,entry => entry.mail)
   const orderedBills = [...bills.values()].sort((a,b) => b.period.localeCompare(a.period))
@@ -254,5 +257,5 @@ export function ledger(state) {
         !entry.evidence.some(item => item.statement && item.id === bill.mail)).map(({ id, day, title, amount, kind }) => ({ id,day,title,amount,kind })) : []
     }
   }
-  return { transactions, bills:orderedBills, review }
+  return { transactions, bills:orderedBills, review, advances }
 }

@@ -1,3 +1,4 @@
+import { reportEffect } from './transaction-details.js'
 import { annualSummary } from './public/reporting.js'
 import { categories, dateValue, money, normalizeRuleText, transactionKinds, zones } from './ledger.js'
 
@@ -108,10 +109,12 @@ export function exportCsv(transactions,sources,filter={}) {
   }
   const rows=transactions.filter(entry=>(!filter.month || entry.day.startsWith(filter.month)) && (!filter.currency || entry.currency===filter.currency))
   const labels={ expense:'支出', refund:'退款',income:'收入',transfer:'轉帳',unclassified:'待分類' }
-  return '\uFEFF'+[['交易日期','交易說明','類型','分類','金額','幣別','來源','卡片末四碼','來源識別碼','手動更正'],
+  return '\uFEFF'+[['交易日期','交易說明','類型','分類','金額','幣別','來源','卡片末四碼','來源識別碼','手動更正','拆分','代墊還款來源','標籤'],
     ...rows.map(entry=>[entry.day,entry.title,labels[entry.kind],entry.category,majorAmount(entry.amount,entry.currency),entry.currency,
       [...new Set(entry.evidence.map(item=>sourceNames.get(item.source)||item.source))].join('、'),entry.card,
-      entry.evidence.map(item=>item.id).join('、'),entry.correction?'是':''])
+      entry.evidence.map(item=>item.id).join('、'),entry.correction?'是':'',
+      entry.split?.parts.map(row=>row.category+' '+majorAmount(row.amount,entry.currency)).join('、') || '',
+      entry.repayment?.original || '', (entry.tags || []).join('、')])
   ].map(row=>row.map(safeCell).join(',')).join('\r\n')+'\r\n'
 }
 
@@ -201,16 +204,14 @@ export function budgetInput(input,today) {
 export function monthlyReports(transactions,budgets = {}) {
   const reports={}
   const get = (month,currency) => reports[month+'/'+currency] ||= { income:0, expense:0, balance:0, count:0, amounts:{}, budgets:{} }
-  for (const { day,currency,kind,amount,category } of transactions) {
-    if (!['income','expense','refund'].includes(kind)) continue
-    const report=get(day.slice(0,7),currency)
+  for (const entry of transactions) {
+    const effect=reportEffect(entry)
+    if (!effect) continue
+    const report=get(entry.day.slice(0,7),entry.currency)
     report.count++
-    if (kind==='income') report.income+=amount
-    else {
-      const net=kind==='refund'?-amount:amount
-      report.expense+=net
-      report.amounts[category]=(report.amounts[category] || 0)+net
-    }
+    report.income+=effect.income
+    report.expense+=effect.expense
+    for (const { category,amount } of effect.spending) report.amounts[category]=(report.amounts[category] || 0)+amount
   }
   for (const [key,limit] of Object.entries(budgets)) {
     const [month,currency,category]=key.split('/')
@@ -224,7 +225,7 @@ export function monthlyReports(transactions,budgets = {}) {
 
 const rulePattern = /^rule-[a-f\d-]{36}$/
 const baseBackupFields = ['messages','manual','edits','decisions','classifications','statementDecisions','billPayments','subscriptions']
-const optionalBackupFields = ['budgets','categoryRules','importBatches','installments','accounts','accountAssignments','accountPairs','monthlyCloses','cashGoals','csvTemplates','balanceChecks']
+const optionalBackupFields = ['budgets','categoryRules','importBatches','installments','accounts','accountAssignments','accountPairs','monthlyCloses','cashGoals','csvTemplates','balanceChecks','splits','advances','repayments','accountRules','projects','transactionLabels']
 const backupFields = [...baseBackupFields,...optionalBackupFields]
 
 function validRule(rule,sourceIds) {
@@ -244,6 +245,9 @@ export function categoryRuleInput(input,sourceIds,created) {
 }
 
 const mailPattern = /^(?:demo|gmail)-[\w-]+$/
+const sharePattern = /^share-[a-f\d-]{36}$/
+const projectPattern = /^project-[a-f\d-]{36}$/
+const accountRulePattern = /^account-rule-[a-f\d-]{36}$/
 const accountPattern = /^account-[a-f\d-]{36}$/
 const pairPattern = /^pair-[a-f\d-]{36}$/
 const goalPattern = /^goal-[a-f\d-]{36}$/
@@ -294,6 +298,29 @@ function validatesBackup(section,key,value,sourceIds) {
       Object.entries(columns).every(([key,label])=>allowed.includes(key) && typeof label==='string' && validTitle(label)) &&
       new Set(Object.values(columns)).size===Object.keys(columns).length
   }
+  if (section==='splits' || section==='advances' || section==='repayments') {
+    if (!entryPattern.test(key) || !object(value) || !inCurrency(value.currency) || !validAmount(value.amount) ||
+      typeof value.updated!=='string' || !Number.isFinite(Date.parse(value.updated))) return false
+    if (section==='splits') return Array.isArray(value.parts) && value.parts.length>=2 && value.parts.length<=12 &&
+      value.parts.every(row=>object(row) && categories.includes(row.category) && validAmount(row.amount)) &&
+      new Set(value.parts.map(row=>row.category)).size===value.parts.length && value.parts.reduce((sum,row)=>sum+row.amount,0)===value.amount
+    if (section==='advances') return Array.isArray(value.shares) && value.shares.length>0 && value.shares.length<=12 &&
+      value.shares.every(row=>object(row) && typeof row.id==='string' && sharePattern.test(row.id) && typeof row.name==='string' &&
+        row.name.trim().length>0 && row.name.length<=60 && validAmount(row.amount)) &&
+      new Set(value.shares.map(row=>row.id)).size===value.shares.length && value.shares.reduce((sum,row)=>sum+row.amount,0)<=value.amount
+    return typeof value.original==='string' && entryPattern.test(value.original) && typeof value.person==='string' && sharePattern.test(value.person)
+  }
+  if (section==='projects') return projectPattern.test(key) && object(value) && typeof value.name==='string' &&
+    value.name.trim().length>0 && value.name.length<=80 && typeof value.notes==='string' && value.notes.length<=500
+  if (section==='transactionLabels') return entryPattern.test(key) && object(value) &&
+    (value.project==='' || typeof value.project==='string' && projectPattern.test(value.project)) &&
+    Array.isArray(value.tags) && value.tags.length<=8 && value.tags.every(tag=>typeof tag==='string' && tag.trim().length>0 && tag.length<=24) &&
+    typeof value.updated==='string' && Number.isFinite(Date.parse(value.updated))
+  if (section==='accountRules') return accountRulePattern.test(key) && object(value) && typeof value.name==='string' && validTitle(value.name) &&
+    typeof value.account==='string' && accountPattern.test(value.account) && typeof value.source==='string' &&
+    (value.source==='' || ['csv',...sourceIds].includes(value.source)) && validCard(value.card) &&
+    (value.template==='' || typeof value.template==='string' && csvTemplatePattern.test(value.template)) &&
+    Boolean(value.source || value.card || value.template) && ['', 'out','in'].includes(value.transfer) && typeof value.enabled==='boolean'
   if (section==='budgets') {
     const [month,currency,category,...extra]=key.split('/')
     return !extra.length && periodPattern.test(month) && month >= '0001-01' &&
@@ -307,7 +334,8 @@ function validatesBackup(section,key,value,sourceIds) {
       (value.status==='ok' ? validParsed(value.parsed) : value.status==='error' && typeof value.error === 'string')
   }
   if (section==='manual') return manualPattern.test(key) && validFields(value) &&
-    (value.importId===undefined || typeof value.importId==='string' && importPattern.test(value.importId))
+    (value.importId===undefined || typeof value.importId==='string' && importPattern.test(value.importId)) &&
+    (value.templateId===undefined || typeof value.templateId==='string' && csvTemplatePattern.test(value.templateId))
   if (section==='importBatches') return importPattern.test(key) && object(value) &&
     typeof value.created==='string' && Number.isFinite(Date.parse(value.created)) &&
     typeof value.name==='string' && validTitle(value.name) && Array.isArray(value.ids) && value.ids.length<=400 &&

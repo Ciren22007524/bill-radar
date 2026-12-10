@@ -67,6 +67,7 @@ const naturalDirection=kind=>({ expense:'out',income:'in',refund:'in' })[kind]
 export function assignmentFor(state,entry,input,today) {
   requireInput(entry && entry.kind!=='unclassified','請先確認交易類型或重新載入交易')
   if (!input.account) return undefined
+  if (input.account==='skip') return { blocked:true }
   const account=Object.hasOwn(state.accounts || {},input.account) && state.accounts[input.account]
   requireInput(account && account.currency===entry.currency && entry.day>=account.opened && entry.day<=today,'帳戶幣別或期初日期與交易不相容')
   const direction=naturalDirection(entry.kind) || input.direction
@@ -78,6 +79,8 @@ export function accountView(view,state,today) {
   const accounts=Object.entries(state.accounts || {}).map(([id,account])=>({ ...account,id,balance:account.opening,entries:0 }))
   const byId=new Map(accounts.map(account=>[account.id,account]))
   const assignments={}
+  const suggestions={}
+  const skipped=[]
   const byAlias=new Map()
   const transferEntries=[]
   const unassigned=[]
@@ -85,15 +88,32 @@ export function accountView(view,state,today) {
     const aliases=entryAliases(entry)
     for (const id of aliases) byAlias.set(id,entry)
     const options=aliases.map(id=>state.accountAssignments?.[id]).filter(Boolean)
-    const first=options[0]
-    const account=first && byId.get(first.account)
+    let first=options[0]
+    const manualConflict=options.some(option=>option.account!==first.account || option.direction!==first.direction || Boolean(option.blocked)!==Boolean(first.blocked))
+    if (first?.blocked) skipped.push(entry.id)
+    let byRule=false
+    if (!first && entry.kind!=='unclassified') {
+      const matches=Object.values(state.accountRules || {}).flatMap(rule=>{
+        const target=byId.get(rule.account)
+        const direction=naturalDirection(entry.kind) || (entry.kind==='transfer'?rule.transfer:'')
+        if (!rule.enabled || !target || !direction || target.currency!==entry.currency || entry.day<target.opened ||
+          !entry.evidence.some(item=>item.source!=='manual' && (!rule.source || item.source===rule.source) &&
+            (!rule.template || item.templateId===rule.template) &&
+            (!rule.card || (item.card || (item.entryId===entry.id?entry.card:''))===rule.card))) return []
+        return [{ account:rule.account,direction }]
+      })
+      const distinct=[...new Map(matches.map(item=>[item.account+'/'+item.direction,item])).values()]
+      if (distinct.length>1) suggestions[entry.id]=distinct
+      else if (distinct.length===1) { [first]=distinct; byRule=true }
+    }
+    const account=first && !first.blocked && byId.get(first.account)
     const direction=naturalDirection(entry.kind) || first?.direction
-    if (!account || options.some(option=>option.account!==first.account || option.direction!==first.direction) ||
+    if (!account || manualConflict ||
         account.currency!==entry.currency || entry.day<account.opened || entry.day>today || !['in','out'].includes(direction)) {
       if (accounts.some(item=>item.currency===entry.currency && entry.day>=item.opened && entry.day<=today)) unassigned.push(entry.id)
       continue
     }
-    assignments[entry.id]={ account:account.id,direction }
+    assignments[entry.id]={ account:account.id,direction,...(byRule?{ method:'rule' }:{}) }
     account.entries++
     account.balance+=direction==='in'?entry.amount:-entry.amount
     if (entry.kind==='transfer') transferEntries.push({ ...entry,account:account.id,direction })
@@ -131,7 +151,7 @@ export function accountView(view,state,today) {
     }
     return [{ ...record,id,estimated,difference:record.observed-estimated,candidates }]
   }).sort((a,b)=>b.day.localeCompare(a.day) || b.updated.localeCompare(a.updated))
-  return { accounts,assignments,unassigned,pairs,pending,candidates,checks }
+  return { accounts,assignments,unassigned,pairs,pending,candidates,checks,suggestions,skipped }
 }
 
 export function closeView(view,accounts,saved={},today) {
@@ -145,7 +165,8 @@ export function closeView(view,accounts,saved={},today) {
   const pairs=new Map(accounts.pairs.flatMap(pair=>[[pair.out.id,pair.into.id],[pair.into.id,pair.out.id]]))
   for (const entry of view.transactions) {
     const month=ensure(entry.day.slice(0,7))
-    month.entries.push([entry.id,entry.day,entry.currency,entry.amount,entry.kind,entry.category,entry.title,accounts.assignments[entry.id] || null,pairs.get(entry.id) || null])
+    month.entries.push([entry.id,entry.day,entry.currency,entry.amount,entry.kind,entry.category,entry.title,accounts.assignments[entry.id] || null,pairs.get(entry.id) || null,
+      ...(entry.split || entry.repayment?[entry.split?.parts || null,entry.repayment?.original || null]:[])])
     if (pending.has(entry.id)) month.transfers.push(entry.id)
     if (unassigned.has(entry.id)) month.unassigned.push(entry.id)
   }
@@ -194,7 +215,7 @@ export function cashflowView(view,accounts,installments,goals = {},today) {
   const push=(day,kind,title,currency,amount)=>{ if (day>=today && day<=until) events.push({ day,kind,title,currency,amount }) }
   for (const account of accounts.accounts) {
     opening[account.currency]=(opening[account.currency] || 0)+account.balance
-    if (account.salary && !view.transactions.some(entry=>entry.kind==='income' && entry.currency===account.currency &&
+    if (account.salary && !view.transactions.some(entry=>entry.kind==='income' && !entry.repayment && entry.currency===account.currency &&
       entry.day===account.salary.day && entry.amount===account.salary.amount && accounts.assignments[entry.id]?.account===account.id)) {
       push(account.salary.day,'income',account.name+' 預計入帳',account.currency,account.salary.amount)
     }
