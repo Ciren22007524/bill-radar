@@ -1,5 +1,6 @@
 const icons = {
   radar:'<path d="M12 2a10 10 0 1 0 10 10M12 6a6 6 0 1 0 6 6m-6 0 8-8"/><circle cx="12" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="20" cy="4" r="1.5" fill="currentColor" stroke="none"/>',
+  chart:'<path d="M3 3v17h18M8 15l4-4 3 2 5-6"/><circle cx="20" cy="7" r="1" fill="currentColor" stroke="none"/>',
   dashboard:'<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>',
   transactions:'<path d="M21 7H3m4-4L3 7l4 4m-4 6h18m-4-4 4 4-4 4"/>',
   bill:'<path d="M6 3h12a1 1 0 0 1 1 1v17l-3.5-2-3.5 2-3.5-2L5 21V4a1 1 0 0 1 1-1Z"/><path d="M9 8h6m-6 4h6"/>',
@@ -30,7 +31,7 @@ const icons = {
 }
 const icon = (name,size=20) => '<svg width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+(icons[name]||icons.dots)+'</svg>'
 const esc = (value='') => String(value).replace(/[&<>"']/g, character => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' })[character])
-const nav = [['overview','總覽','dashboard'],['transactions','交易紀錄','transactions'],['bills','信用卡帳單','bill'],['recurring','固定支出','clock'],['sources','來源與同步','sources']]
+const nav = [['overview','總覽','dashboard'],['transactions','交易紀錄','transactions'],['bills','信用卡帳單','bill'],['recurring','固定支出','clock'],['reports','預算與趨勢','chart'],['sources','來源與同步','sources']]
 const kinds = { expense:'支出', refund:'退款', income:'收入', transfer:'轉帳', unclassified:'待分類' }
 const categories = [
   ['餐飲美食','#7156e9','coffee','lilac'],['生活購物','#9f87f4','shop','pink'],['交通出行','#507ce5','transit','blue'],
@@ -61,30 +62,23 @@ const problemCount = () => model.review.length + model.sources.reduce((sum,sourc
 function header() {
   const active = page()
   const [,title] = nav.find(([id]) => id===active)
-  const description = { overview:'掌握每月收支、帳單與同步狀態。', transactions:'查詢交易明細與來源通知。', bills:'查看繳款進度、到期提醒與帳單對帳明細。', recurring:'追蹤訂閱、固定扣款和最近一次金額變動。', sources:'查看信箱連線、涵蓋範圍與待核對項目。' }[active]
+  const description = { overview:'掌握每月收支、帳單與同步狀態。', transactions:'查詢交易明細與來源通知。', bills:'查看繳款進度、到期提醒與帳單對帳明細。', recurring:'追蹤訂閱、固定扣款和最近一次金額變動。', reports:'查看各分類預算與近六個月收支。', sources:'查看信箱連線、涵蓋範圍與待核對項目。' }[active]
   return '<header class="page-header"><div><div class="eyebrow"><span></span><span class="desktop-eyebrow">個人財務</span><span class="mobile-eyebrow">帳單雷達</span></div><h1>'+title+'</h1><p>'+description+'</p></div><div class="header-actions">'+
-    (active==='overview'||active==='transactions' ? monthControls() : '')+
+    (['overview','transactions','reports'].includes(active) ? monthControls() : '')+
     (active==='transactions'?actionButton('new-transaction','補登交易','',true):active==='recurring'?actionButton('new-subscription','新增固定支出','',true):'')+
     '<button type="button" class="button sync-button" data-action="sync" '+(busy?'disabled aria-busy="true"':'')+'>'+icon('refresh',17)+'<span>'+(busy?'同步中…':'立即同步')+'</span></button></div></header>'
 }
 function monthControls() {
-  const currencies = [...new Set(['TWD',...model.transactions.map(entry=>entry.currency)])]
+  const currencies = page()==='reports' ? model.currencies :
+    [...new Set(['TWD',currency,...model.transactions.map(entry=>entry.currency)])]
   return (currencies.length>1?'<select class="button currency" aria-label="統計幣別" id="currency">'+currencies.map(code=>'<option '+(code===currency?'selected':'')+'>'+esc(code)+'</option>').join('')+'</select>':'')+
     '<div class="month-control"><button data-action="prev" aria-label="上個月">'+icon('left',16)+'</button><label class="month-label" title="選擇月份">'+icon('calendar',17)+'<span>'+prettyMonth(month)+'</span><input type="month" aria-label="選擇月份" id="month" value="'+month+'" max="'+current()+'"></label><button data-action="next" aria-label="下個月" '+(month>=current()?'disabled':'')+'>'+icon('right',16)+'</button></div>'
 }
 const monthRows = () => model.transactions.filter(entry=>entry.day.startsWith(month) && entry.currency===currency)
+const reportFor = (period=month) => model.reports[period+'/'+currency] || { income:0, expense:0, balance:0, count:0, amounts:{}, budgets:{} }
 function monthSummary() {
-  let income = 0, expense = 0
-  const amounts = new Map(categories.map(([category])=>[category,0]))
-  for (const entry of monthRows()) {
-    if (entry.kind==='income') income+=entry.amount
-    if (entry.kind==='expense' || entry.kind==='refund') {
-      const net = entry.kind==='refund' ? -entry.amount : entry.amount
-      expense+=net
-      amounts.set(entry.category,(amounts.get(entry.category)||0)+net)
-    }
-  }
-  return { income,expense,amounts,balance:income-expense }
+  const summary=reportFor()
+  return { ...summary, amounts:new Map(Object.entries(summary.amounts)) }
 }
 function hero(summary) {
   return '<section class="hero" aria-label="每月收支"><div class="radar-art"><i></i><i></i><i></i><i></i><span class="sweep"></span><b></b><b></b><b></b><b></b></div><div class="hero-content"><div class="hero-caption">'+icon('wallet',18)+'<span>'+ (month===current()?'本月收支結餘':'當月收支結餘') +'</span></div><div class="hero-amount"><small>'+tag(currency)+'</small> '+signedMoney(summary.balance)+'</div><div class="hero-stats"><div><span class="stat-icon incoming">'+icon('income',17)+'</span><span><small>收入</small><strong>'+fullMoney(summary.income)+'</strong></span></div><div><span class="stat-icon outgoing">'+icon('diagonal',17)+'</span><span><small>支出</small><strong>'+fullMoney(summary.expense)+'</strong></span></div></div></div><span class="hero-currency">'+currency+'</span></section>'
@@ -98,7 +92,7 @@ function spending(summary) {
     offset+=item[4]/positive*100
     return [item[1]+' '+start+'% '+offset+'%']
   }).join(',')
-  return '<section class="panel spending"><div class="panel-head"><div><h2>分類支出</h2><p>'+ (month===current()?'本月':'當月') +'各類別淨支出</p></div><span class="minor-icon">'+icon('wallet',18)+'</span></div>'+
+  return '<section class="panel spending"><div class="panel-head"><div><h2>分類支出</h2><p>'+ (month===current()?'本月':'當月') +'各類別淨支出</p></div>'+link('reports','預算與趨勢')+'</div>'+
     (entries.length?'<div class="spending-body"><div class="donut" '+(stops?'style="--chart:conic-gradient('+stops+')"':'')+' role="img" aria-label="分類支出環形圖"><div><small>總支出</small><strong>'+signedMoney(summary.expense)+'</strong><span>'+currency+'</span></div></div><ul class="legend">'+entries.map(([name,color,,,amount])=>'<li><i style="background:'+color+'"></i><span>'+name+'</span><strong>'+signedMoney(amount)+'</strong><small>'+ (positive && amount>0 ? Math.round(amount/positive*100)+'%' : '—') +'</small></li>').join('')+'</ul></div>':blank('wallet','沒有支出資料','這個月份目前沒有符合幣別的支出。'))+'</section>'
 }
 const cardName = bill => model.sources.find(source=>source.id===bill.source)?.cardName || sourceName(bill.source)
@@ -175,7 +169,7 @@ function render(focus = '') {
     return
   }
   if (!model) return
-  const main = { overview, transactions:transactionPage, bills:billsPage, recurring:recurringPage, sources:sourcesPage }[page()]()
+  const main = { overview, transactions:transactionPage, bills:billsPage, recurring:recurringPage, reports:reportsPage, sources:sourcesPage }[page()]()
   app.innerHTML = navigation()+'<main id="main" class="workspace">'+header()+main+'</main>'
   if (focus) document.getElementById(focus)?.focus()
 }
@@ -194,6 +188,109 @@ const selection = (name,label,rows,value) => '<label><span>'+label+'</span><sele
 const formInput = (name,label,value,attributes) => '<label><span>'+label+'</span><input name="'+name+'" value="'+esc(value)+'" '+attributes+'></label>'
 const submitLabel = label => '<button class="button primary" type="submit">'+label+'</button>'
 const fieldMoney = (amount,code) => amount===undefined?'':(amount/scale(code)).toFixed(scale(code)===1?0:2)
+
+let trendAnchor
+function monthOffset(period,offset) {
+  const date=new Date(period+'-01T00:00:00Z')
+  date.setUTCMonth(date.getUTCMonth()+offset)
+  return date.toISOString().slice(0,7)
+}
+const deltaMoney = value => (value>0?'+':'')+fullMoney(value)
+
+function trendPanel() {
+  const end=trendAnchor && month<=trendAnchor && month>=monthOffset(trendAnchor,-5)?trendAnchor:month
+  const periods=Array.from({length:6},(_,index)=>monthOffset(end,index-5))
+  const series=[['income','收入'],['expense','支出'],['balance','結餘']]
+  const allValues=periods.flatMap(period=>series.map(([id])=>reportFor(period)[id]))
+  const top=Math.max(1,...allValues)
+  const bottom=Math.min(0,...allValues)
+  const range=top-bottom
+  const zero=100*top/range
+  const selected=reportFor()
+  const previous=reportFor(monthOffset(month,-1))
+  const months=periods.map(period=>{
+    const row=reportFor(period)
+    const label=row.count?series.map(([id,title])=>title+' '+fullMoney(row[id])).join('，'):'無收支紀錄'
+    return '<button type="button" class="trend-month" data-action="trend-select" data-id="'+period+'" data-end="'+end+'" aria-pressed="'+(period===month)+'" aria-label="'+esc(prettyMonth(period)+'，'+label)+'" title="'+esc(label)+'">'+
+      '<span class="trend-plot" aria-hidden="true">'+series.map(([id])=>{
+        const value=row[id]
+        return '<i class="trend-bar trend-'+id+(value<0?' negative':'')+'" style="--height:'+Math.abs(value)/range*100+'%"></i>'
+      }).join('')+'</span><span class="trend-month-label">'+Number(period.slice(5))+'月</span></button>'
+  }).join('')
+  return '<section class="panel main-panel trend-panel"><div class="panel-head"><div><h2>月度收支趨勢</h2><p>'+prettyMonth(periods[0])+'至 '+prettyMonth(end)+'</p></div><span class="minor-icon">'+icon('chart',19)+'</span></div>'+
+    '<div class="trend-legend">'+series.map(([id,title])=>'<span><i class="trend-'+id+'"></i>'+title+'</span>').join('')+'</div>'+
+    (periods.some(period=>reportFor(period).count)?'<div class="trend-chart" aria-label="近六個月收支圖" style="--zero:'+zero+'%">'+months+'</div>':
+      blank('chart','這六個月沒有收支紀錄','有交易收入、支出或退款時會顯示趨勢。'))+
+    '<div class="trend-focus"><h3>'+prettyMonth(month)+'</h3>'+(!selected.count?'<span class="trend-note">無收支紀錄</span>':'')+'</div>'+
+    '<dl class="trend-metrics">'+series.map(([id,title])=>'<div><dt>'+title+'</dt><dd>'+fullMoney(selected[id])+'</dd>'+
+      (selected.count && previous.count?'<small>較前月 '+deltaMoney(selected[id]-previous[id])+'</small>':'')+'</div>').join('')+'</dl></section>'
+}
+
+function budgetsPanel() {
+  const report=reportFor()
+  const budgets=Object.values(report.budgets)
+  const sum=budgets.reduce((total,item)=>({ limit:total.limit+item.limit, spent:total.spent+item.spent }),{ limit:0,spent:0 })
+  return '<section class="panel main-panel"><div class="panel-head"><div><h2>分類預算</h2><p>'+prettyMonth(month)+' · '+currency+'</p></div><span class="minor-icon">'+icon('wallet',19)+'</span></div>'+
+    (budgets.length?'<div class="budget-summary"><span>已設定 '+budgets.length+' / '+categories.length+' 個分類</span><strong>'+fullMoney(sum.spent)+' / '+fullMoney(sum.limit)+'</strong></div>':'<p class="budget-empty">選擇分類設定本月上限。</p>')+
+    '<div class="budget-list">'+categories.map(([category,color,glyph,tone])=>{
+      const budget=report.budgets[category]
+      const spent=report.amounts[category] || 0
+      if (!budget) return '<button type="button" class="budget-row" data-action="edit-budget" data-id="'+category+'"><span class="transaction-icon '+tone+'">'+icon(glyph,18)+'</span>'+
+        '<span class="budget-body"><strong>'+category+'</strong><small>淨支出 '+fullMoney(spent)+'</small></span><span class="budget-link">設定</span></button>'
+      const rate=Math.max(0,Math.min(100,100*spent/budget.limit))
+      const over=budget.remaining<0
+      return '<button type="button" class="budget-row" data-action="edit-budget" data-id="'+category+'"><span class="transaction-icon '+tone+'">'+icon(glyph,18)+'</span>'+
+        '<span class="budget-body"><strong>'+category+'</strong><small>'+fullMoney(spent)+' / '+fullMoney(budget.limit)+'</small>'+
+        '<span aria-hidden="true" class="budget-rail"><i style="--progress:'+rate+'%;--budget-color:'+(over?'#bc4e52':color)+'"></i></span></span>'+
+        '<span class="budget-badge '+(over?'over':'')+'">'+(over?'超支 ':'剩餘 ')+fullMoney(Math.abs(budget.remaining))+'</span></button>'
+    }).join('')+'</div><p class="coverage-note">依交易日計算淨支出。退款沖減退款月份的支出。</p></section>'
+}
+
+function rulesPanel() {
+  const counts=new Map()
+  for (const entry of model.transactions) {
+    if (entry.categoryRule && !Object.hasOwn(entry.correction || {},'category')) {
+      const id=entry.categoryRule.id
+      counts.set(id,(counts.get(id) || 0)+1)
+    }
+  }
+  const rows=model.categoryRules.map(rule=>'<button type="button" class="rule-row" data-action="edit-rule" data-id="'+esc(rule.id)+'">'+
+    '<span class="transaction-icon lilac">'+icon('search',17)+'</span><span><strong>'+esc(rule.keyword)+'</strong><small>'+
+    (rule.mode==='exact'?'完全相符':'包含關鍵字')+' · '+(rule.source?esc(sourceName(rule.source)):'所有同步來源')+' · '+esc(rule.category)+'</small></span>'+
+    '<em class="bill-status '+(rule.enabled?'payment-paid':'')+'">'+(rule.enabled?(counts.get(rule.id)||0)+' 筆套用':'已停用')+'</em>'+icon('right',16)+'</button>').join('')
+  return '<section class="panel main-panel rules-panel"><div class="panel-head"><div><h2>自訂分類規則</h2><p>依同步交易的店家名稱與來源自動分類。</p></div>'+
+    actionButton('new-rule','新增規則','',true)+'</div>'+(rows||blank('search','尚未設定分類規則','例如把店名包含 Uber 的交易歸到交通出行。'))+
+    '<p class="coverage-note">依優先順序套用第一條相符規則，手動更正的分類優先。已連結原交易的退款會沿用原交易分類。</p></section>'
+}
+
+function reportsPage() {
+  return '<div class="report-grid">'+budgetsPanel()+trendPanel()+rulesPanel()+'</div>'
+}
+
+function budgetForm(category) {
+  if (!model.categories.includes(category)) return
+  const budget=reportFor().budgets[category]
+  dialogContent(category+'預算','<p>'+prettyMonth(month)+' · '+currency+'</p>'+
+    '<form class="editor" data-form="budget" data-id="'+esc(category)+'">'+
+    formInput('limit','預算金額',fieldMoney(budget?.limit,currency),'inputmode="decimal" required maxlength="24"')+
+    '<div class="dialog-actions">'+(budget?actionButton('delete-budget','移除預算',category):'')+submitLabel('儲存預算')+'</div></form>')
+}
+
+function ruleForm(id='') {
+  const rule=model.categoryRules.find(item=>item.id===id)
+  if (id && !rule) return
+  const defaultPriority=Math.min(999,Math.max(0,...model.categoryRules.map(item=>item.priority))+10)
+  dialogContent(rule?'編輯分類規則':'新增分類規則',
+    '<form class="editor" data-form="rule" data-id="'+esc(id)+'"><div class="editor-grid">'+
+    formInput('keyword','店家關鍵字',rule?.keyword||'','maxlength="120" required')+
+    selection('mode','比對方式',[['contains','包含關鍵字'],['exact','完全相符']],rule?.mode||'contains')+
+    '<label><span>來源</span><select name="source">'+renderOptions([['','所有同步來源'],...model.sources.map(item=>[item.id,item.name])],rule?.source||'')+'</select></label>'+
+    selection('category','套用分類',model.categories.map(item=>[item,item]),rule?.category||'其他支出')+
+    formInput('priority','優先順序',rule?.priority||defaultPriority,'type="number" min="1" max="999" required')+
+    '</div><p>數字越小越優先。優先順序相同時先使用較早建立的規則。儲存後也會重新分類符合條件的既有交易。</p>'+
+    '<label class="editor-check"><input type="checkbox" name="enabled" '+(rule?.enabled===false?'':'checked')+'><span>啟用規則</span></label>'+
+    '<div class="dialog-actions">'+(rule?actionButton('delete-rule','刪除規則',id):'')+submitLabel('儲存規則')+'</div></form>')
+}
 
 function recurringPage() {
   const subscriptions = model.subscriptions.map(item=>{
@@ -221,7 +318,9 @@ function showTransaction(id) {
     ['金額',fullMoney(entry.amount,entry.currency)],['交易日期',entry.day],['類型',kinds[entry.kind]],
     ...(['expense','refund'].includes(entry.kind)?[['分類',entry.category]]:[]),
     ...(entry.card?[['卡片末四碼',entry.card]]:[]),...(entry.reference?[['參考號',entry.reference]]:[]),
-    ...(original?[['原交易',original.title+' · '+original.day]]:[]),...(previous || [])
+    ...(original?[['原交易',original.title+' · '+original.day]]:[]),
+    ...(entry.categoryRule && !Object.hasOwn(entry.correction || {},'category')?[['分類來源','自訂規則 · '+(model.categoryRules.find(item=>item.id===entry.categoryRule.id)?.keyword || '')]]:[]),
+    ...(previous || [])
   ])+'<h3>來源證據</h3><ul class="evidence">'+entry.evidence.map(item=>'<li>'+icon(item.statement?'bill':item.source==='manual'?'transactions':'inbox',17)+'<div><strong>'+esc(sourceName(item.source))+(item.source==='manual'?'':' · '+(item.statement?'電子帳單':'交易通知'))+'</strong><small>'+esc(item.id)+'</small></div></li>').join('')+'</ul>'+
   '<div class="dialog-actions">'+(entry.flagged || entry.kind==='unclassified'?'<a class="button" href="#sources" data-action="close">前往核對</a>':'')+
   (entry.correction?actionButton('reset-transaction','還原來源欄位',entry.id):'')+
@@ -375,6 +474,17 @@ document.addEventListener('click',event=>{
   if (action==='track-suggestion') mutate('/api/subscription',{ suggestion:id },'已加入固定支出')
   if (action==='delete-subscription') mutate('/api/subscription',{ id, action:'delete' },'已停止追蹤')
   if (action==='restore') restoreForm()
+  if (action==='trend-select') {
+    trendAnchor=target.dataset.end
+    month=id
+    render()
+    app.querySelector('[data-action="trend-select"][aria-pressed="true"]')?.focus()
+  }
+  if (action==='edit-budget') budgetForm(id)
+  if (action==='delete-budget') mutate('/api/budget',{ month,currency,category:id,action:'delete' },'已移除分類預算')
+  if (action==='edit-rule' || action==='new-rule') ruleForm(id)
+  if (action==='delete-rule') dialogContent('刪除這個分類規則？','<p>原先配對的交易將依其他適用規則或來源分類重新計算。</p><div class="dialog-actions">'+actionButton('edit-rule','返回',id)+actionButton('confirm-rule-delete','確認刪除',id,true)+'</div>')
+  if (action==='confirm-rule-delete') mutate('/api/category-rule',{ id,action:'delete' },'已刪除分類規則')
   if (action==='review') showReview(Number(id))
   if (action==='retry') mutate('/api/retry',{ id },'已重新處理通知')
   if (action==='logout') mutate('/api/logout',{},'已登出')
@@ -394,6 +504,12 @@ document.addEventListener('submit',async event=>{
   }
   if (form.dataset.form==='subscription') {
     mutate('/api/subscription',{ ...Object.fromEntries(fields), id:form.dataset.id },'已儲存固定支出')
+  }
+  if (form.dataset.form==='budget') {
+    mutate('/api/budget',{ ...Object.fromEntries(fields), month,currency,category:form.dataset.id },'已儲存分類預算')
+  }
+  if (form.dataset.form==='rule') {
+    mutate('/api/category-rule',{ ...Object.fromEntries(fields), enabled:fields.has('enabled'), id:form.dataset.id },'已儲存分類規則')
   }
   if (form.dataset.form==='restore') {
     const file=fields.get('backup')

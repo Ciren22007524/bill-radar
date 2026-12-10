@@ -70,6 +70,18 @@ export function seedDemo(state, now = new Date()) {
     putMessage(state,{ id, source:'bank', subject:'電子帳單通知', received:new Date(stamp(date)).toISOString(),
       body:`類型：帳單\n帳單期別：${period}\n幣別：TWD\n${card}\n應繳金額：${amount}\n繳款截止日：${dueDate}${details}` })
   }
-  state.demoRevision = 2
+  for (const [offset,income,expense] of [[5,52800,21850],[4,54800,27600],[3,57300,23500],[2,54800,29100]]) {
+    const past=new Date(first)
+    past.setUTCMonth(past.getUTCMonth()-offset)
+    const month=localDate(past).slice(0,7)
+    notice('demo-trend-income-'+offset,'bank','薪資','示範薪資',income,month+'-03','08:30')
+    notice('demo-trend-expense-'+offset,'bank','消費','示範生活開銷 '+month,expense,month+'-19','15:00','生活購物',card)
+  }
+  state.budgets ||= {
+    [current+'/TWD/餐飲美食']:800000,
+    [current+'/TWD/交通出行']:700000,
+    [current+'/TWD/娛樂訂閱']:300000
+  }
+  state.demoRevision = 3
   for (const source of state.sources) source.lastSync = now.toISOString()
 }

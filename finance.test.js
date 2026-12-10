@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ledger, putMessage } from './ledger.js'
-import { billCalendar, createBackup, exportCsv, mergeBackup, paymentStatuses, recurringView, transactionInput } from './finance.js'
+import { billCalendar, budgetInput, categoryRuleInput, createBackup, exportCsv, mergeBackup, monthlyReports, paymentStatuses, recurringView, transactionInput } from './finance.js'
 import { demoSources, seedDemo } from './demo.js'
 
 const today='2026-12-10'
@@ -82,4 +82,66 @@ test('exports handle spreadsheet formulas and merge restores retain existing rec
   assert.throws(()=>mergeBackup(state,backup,'gmail'),/模式不符/)
   backup.records.manual[id].amount='not an amount'
   assert.throws(()=>mergeBackup(state,backup,'demo'),/無效/)
+})
+
+test('monthly budgets use net spending in the transaction month and keep currencies separate',()=>{
+  const base={ currency:'TWD',category:'生活購物' }
+  const entries=[
+    { ...base, day:'2026-11-30',kind:'expense',amount:5000 },
+    { ...base, day:'2026-12-08',kind:'expense',amount:12050 },
+    { ...base, day:'2026-12-10',kind:'refund',amount:2000 },
+    { ...base, day:'2026-12-10',kind:'transfer',amount:12050 },
+    { ...base, day:'2026-12-10',kind:'income',amount:3000 },
+    { ...base, day:'2026-12-08',kind:'expense',amount:8000,currency:'USD' }
+  ]
+  const budget=budgetInput({ month:'2026-12',currency:'TWD',category:'生活購物',limit:'100.50' },today)
+  const view=monthlyReports(entries,{ [budget.key]:budget.limit })
+  assert.deepEqual(view['2026-12/TWD'].budgets['生活購物'],{limit:10050,spent:10050,remaining:0})
+  assert.equal(view['2026-12/TWD'].balance,-7050)
+  assert.equal(view['2026-11/TWD'].expense,5000)
+  assert.deepEqual(view['2026-12/USD'].budgets,{})
+  assert.throws(()=>budgetInput({month:'2027-01',currency:'TWD',category:'生活購物',limit:'100'},today),/月份/)
+  assert.throws(()=>budgetInput({month:'2026-12',currency:'JPY',category:'生活購物',limit:'100.50'},today),/精度/)
+})
+
+test('category rules use source evidence and order while manual categories and linked refunds retain precedence',()=>{
+  const state=demo()
+  const sourceIds=state.sources.map(item=>item.id)
+  const date='2026-12-10T00:00:00Z'
+  const build=(keyword,mode,source,category,priority,enabled=true)=>categoryRuleInput({ keyword,mode,source,category,priority,enabled },sourceIds,date)
+  state.categoryRules={
+    a:build('ｕｂｅｒ','exact','wallet','生活購物',10),
+    b:build('uber','contains','','其他支出',20),
+    c:build('無印良品','exact','bank','居家帳務',10),
+    d:build('spotify','contains','','其他支出',10,false)
+  }
+  let view=ledger(state)
+  const taxi=view.transactions.find(row=>row.title==='Uber')
+  assert.equal(taxi.category,'生活購物')
+  assert.equal(taxi.categoryRule.id,'a')
+  assert.equal(view.transactions.find(row=>row.mail==='demo-refund').category,'居家帳務')
+  assert.equal(view.transactions.find(row=>row.mail==='demo-music').category,'娛樂訂閱')
+  state.edits={ [taxi.id]:{ fields:{ category:'交通出行' },updated:date } }
+  view=ledger(state)
+  assert.equal(view.transactions.find(row=>row.id===taxi.id).category,'交通出行')
+  assert.equal(view.transactions.find(row=>row.id===taxi.id).correction.category,'生活購物')
+  assert.throws(()=>build('','contains','','其他支出',10),/關鍵字/)
+})
+
+test('older backups can restore and new backups preserve budgets and rule settings',()=>{
+  const state=demo()
+  const id='rule-11111111-1111-4111-8111-111111111111'
+  state.categoryRules={ [id]:categoryRuleInput({ keyword:'Uber',mode:'exact',source:'bank',category:'交通出行',priority:10,enabled:true },
+    state.sources.map(source=>source.id),'2026-12-10T00:00:00Z') }
+  const serialized=JSON.stringify(createBackup(state,'demo'))
+  const bare={ sources:state.sources }
+  const backup=JSON.parse(serialized)
+  const { combined }=mergeBackup(bare,backup,'demo')
+  assert.deepEqual(combined.budgets,state.budgets)
+  assert.deepEqual(combined.categoryRules,state.categoryRules)
+  delete backup.records.budgets
+  delete backup.records.categoryRules
+  assert.deepEqual(mergeBackup(bare,backup,'demo').combined.categoryRules,{})
+  backup.records.budgets={ '2026-12/TWD/餐飲美食':-100 }
+  assert.throws(()=>mergeBackup(bare,backup,'demo'),/無效/)
 })

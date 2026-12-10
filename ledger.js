@@ -78,6 +78,13 @@ export function parse(body) {
 }
 
 const compatible = (a, b) => a.kind === b.kind && a.currency === b.currency && a.amount === b.amount && (!a.card || !b.card || a.card === b.card)
+export const normalizeRuleText = text => text.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase()
+
+export function sortedRules(rules = {}) {
+  return Object.entries(rules).map(([id,rule])=>({ ...rule, id })).sort((a,b)=>
+    a.priority-b.priority || a.created.localeCompare(b.created) || a.id.localeCompare(b.id))
+}
+
 const merchant = title => title.toLowerCase().replace(/[\s\p{P}]/gu, '')
 const crossSource = (a,b) => a.source !== b.source && !a.statement && !b.statement && a.payment !== '錢包餘額' && b.payment !== '錢包餘額'
 const exact = (a,b) => compatible(a,b) && a.reference && a.reference === b.reference
@@ -187,6 +194,8 @@ export function ledger(state) {
   }
 
   const flagged = new Set(review.flatMap(item => [item.entry.id, ...item.options.map(option => option.id)]))
+  const rules = sortedRules(state.categoryRules).filter(rule=>rule.enabled)
+    .map(rule=>({ ...rule, matchText:normalizeRuleText(rule.keyword) }))
   const transactions = [...groups.values()].map(group => {
     const entry = {
       ...group[0],
@@ -194,6 +203,17 @@ export function ledger(state) {
       flagged:group.some(item => flagged.has(item.id))
     }
     if (entry.kind === 'unclassified' && state.classifications?.[entry.id]) entry.kind = state.classifications[entry.id]
+    if (entry.source !== 'manual' && ['expense','refund'].includes(entry.kind)) {
+      const rule = rules.find(item=>group.some(evidence=>{
+        if (evidence.source==='manual' || (item.source && item.source!==evidence.source)) return false
+        const text=normalizeRuleText(evidence.title)
+        return item.mode==='exact' ? text===item.matchText : text.includes(item.matchText)
+      }))
+      if (rule) {
+        entry.categoryRule={ id:rule.id, original:entry.category }
+        entry.category=rule.category
+      }
+    }
     const edit = group.map(item => state.edits?.[item.id]).filter(Boolean).sort((a,b) => b.updated.localeCompare(a.updated))[0]
     if (edit) {
       entry.correction = Object.fromEntries(Object.keys(edit.fields).map(key => [key,entry[key]]))
@@ -209,6 +229,7 @@ export function ledger(state) {
       evidence.reference === actual.original))
     if (originals.length === 1) {
       entry.originalId = originals[0].id
+      delete entry.categoryRule
       if (Object.hasOwn(entry.correction || {},'category')) entry.correction.category = originals[0].category
       else entry.category = originals[0].category
     }

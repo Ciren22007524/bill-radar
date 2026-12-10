@@ -3,8 +3,8 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs'
 import { resolve, extname } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { categories, ledger, localDate, putMessage, transactionKinds, zones } from './ledger.js'
-import { InputError, billCalendar, createBackup, exportCsv, mergeBackup, paymentStatuses, recurringSuggestions, recurringView, requireInput, subscriptionInput, transactionInput } from './finance.js'
+import { categories, ledger, localDate, putMessage, sortedRules, transactionKinds, zones } from './ledger.js'
+import { InputError, billCalendar, budgetInput, categoryRuleInput, createBackup, exportCsv, mergeBackup, monthlyReports, paymentStatuses, recurringSuggestions, recurringView, requireInput, subscriptionInput, transactionInput } from './finance.js'
 import { demoSources, seedDemo } from './demo.js'
 import { getProfile, syncSource, token } from './gmail.js'
 
@@ -40,7 +40,7 @@ const save = (record=state) => {
   writeFileSync(filename + '.tmp',JSON.stringify(record),{ mode:0o600 })
   renameSync(filename + '.tmp',filename)
 }
-if (!real && state.demoRevision !== 2) { seedDemo(state); save() }
+if (!real && state.demoRevision !== 3) { seedDemo(state); save() }
 if (real) save()
 let pending
 async function runSync() {
@@ -150,7 +150,7 @@ function updateTransaction(input,today) {
     if (entry.source==='manual') {
       persist({ manual:{ ...state.manual,[entry.id]:fields },edits })
     } else {
-      const patch = Object.fromEntries(Object.entries(fields).filter(([key,value])=>value!==(entry.correction?.[key] ?? entry[key])))
+      const patch = Object.fromEntries(Object.entries(fields).filter(([key,value])=>value!==(entry.correction?.[key] ?? entry[key]) || (key==='category' && Object.hasOwn(entry.correction || {},key))))
       if (Object.keys(patch).length) edits[entry.id]={ updated:new Date().toISOString(), fields:patch }
       persist({ edits })
     }
@@ -184,11 +184,33 @@ function updateSubscription(input,today) {
   persist({ subscriptions })
 }
 
+function updateBudget(input,today) {
+  const { key,limit }=budgetInput(input,today)
+  const budgets={ ...state.budgets }
+  if (input.action==='delete') delete budgets[key]
+  else budgets[key]=limit
+  persist({ budgets })
+}
+
+function updateCategoryRule(input) {
+  const categoryRules={ ...state.categoryRules }
+  if (input.id) requireInput(Object.hasOwn(categoryRules,input.id),'找不到要修改的分類規則')
+  if (input.action==='delete') {
+    requireInput(input.id,'找不到要移除的分類規則')
+    delete categoryRules[input.id]
+  } else {
+    const created=categoryRules[input.id]?.created || new Date().toISOString()
+    const rule=categoryRuleInput(input,state.sources.map(source=>source.id),created)
+    categoryRules[input.id || 'rule-'+randomUUID()]=rule
+  }
+  persist({ categoryRules })
+}
+
 function snapshot() {
   const today = localDate()
   const view = currentLedger(today)
   return {
-    ...view, ...recurringView(view.transactions,state.subscriptions,today), currencies:Object.keys(zones), categories,
+    ...view, reports:monthlyReports(view.transactions,state.budgets), categoryRules:sortedRules(state.categoryRules), ...recurringView(view.transactions,state.subscriptions,today), currencies:Object.keys(zones), categories,
     demo:!real, connected:!real || Boolean(state.refresh), today,
     sources:state.sources.map(({ id,name,initial,type,cardName,coverage,lastSync,error,attempt }) => ({
       id,name,initial,type,cardName,coverage,lastSync,error,attempt,
@@ -274,6 +296,10 @@ const server = createServer(async (request,response) => {
         updateTransaction(input,localDate())
       } else if (path === '/api/bill-payment') {
         updateBill(input,localDate())
+      } else if (path === '/api/budget') {
+        updateBudget(input,localDate())
+      } else if (path === '/api/category-rule') {
+        updateCategoryRule(input)
       } else if (path === '/api/subscription') {
         updateSubscription(input,localDate())
       } else if (path === '/api/sync') {

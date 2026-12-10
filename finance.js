@@ -1,4 +1,4 @@
-import { categories, dateValue, money, transactionKinds, zones } from './ledger.js'
+import { categories, dateValue, money, normalizeRuleText, transactionKinds, zones } from './ledger.js'
 
 export class InputError extends Error {}
 
@@ -171,7 +171,69 @@ export function subscriptionInput(input) {
   return { title,currency,day,amount }
 }
 
-const backupFields = ['messages','manual','edits','decisions','classifications','statementDecisions','billPayments','subscriptions']
+export function budgetKey(month,currency,category) {
+  return [month,currency,category].join('/')
+}
+
+export function budgetInput(input,today) {
+  const month=asText(input.month)
+  const currency=asText(input.currency)
+  const category=asText(input.category)
+  requireInput(periodPattern.test(month) && month>= '0001-01' && (!today || month<=today.slice(0,7)) &&
+    inCurrency(currency) && categories.includes(category),'請選擇有效的月份、幣別和預算分類')
+  const key=budgetKey(month,currency,category)
+  if (input.action==='delete') return { key }
+  let limit
+  try { limit=money(input.limit,currency) } catch { throw new InputError('請輸入符合幣別精度的預算金額') }
+  requireInput(limit>0,'預算金額必須大於零')
+  return { key, limit }
+}
+
+export function monthlyReports(transactions,budgets = {}) {
+  const reports={}
+  const get = (month,currency) => reports[month+'/'+currency] ||= { income:0, expense:0, balance:0, count:0, amounts:{}, budgets:{} }
+  for (const { day,currency,kind,amount,category } of transactions) {
+    if (!['income','expense','refund'].includes(kind)) continue
+    const report=get(day.slice(0,7),currency)
+    report.count++
+    if (kind==='income') report.income+=amount
+    else {
+      const net=kind==='refund'?-amount:amount
+      report.expense+=net
+      report.amounts[category]=(report.amounts[category] || 0)+net
+    }
+  }
+  for (const [key,limit] of Object.entries(budgets)) {
+    const [month,currency,category]=key.split('/')
+    const report=get(month,currency)
+    const spent=report.amounts[category] || 0
+    report.budgets[category]={ limit, spent, remaining:limit-spent }
+  }
+  for (const report of Object.values(reports)) report.balance=report.income-report.expense
+  return reports
+}
+
+const rulePattern = /^rule-[a-f\d-]{36}$/
+const baseBackupFields = ['messages','manual','edits','decisions','classifications','statementDecisions','billPayments','subscriptions']
+const optionalBackupFields = ['budgets','categoryRules']
+const backupFields = [...baseBackupFields,...optionalBackupFields]
+
+function validRule(rule,sourceIds) {
+  return object(rule) && typeof rule.keyword==='string' && validTitle(normalizeRuleText(rule.keyword)) &&
+    ['contains','exact'].includes(rule.mode) && (rule.source==='' || sourceIds.includes(rule.source)) &&
+    categories.includes(rule.category) && Number.isInteger(rule.priority) && rule.priority>=1 && rule.priority<=999 &&
+    typeof rule.enabled==='boolean' && typeof rule.created==='string' && Number.isFinite(Date.parse(rule.created))
+}
+
+export function categoryRuleInput(input,sourceIds,created) {
+  const rule={
+    keyword:asText(input.keyword), mode:asText(input.mode), source:asText(input.source),
+    category:asText(input.category), priority:Number(input.priority), enabled:input.enabled, created
+  }
+  requireInput(validRule(rule,sourceIds) && rule.keyword.length<=120,'請確認關鍵字、來源、分類及 1 到 999 的優先順序')
+  return rule
+}
+
 const mailPattern = /^(?:demo|gmail)-[\w-]+$/
 const subscriptionPattern = /^subscription-[a-f\d-]{36}$/
 const validAmount = (value, allowZero=false) => Number.isSafeInteger(value) && value>=(allowZero?0:1)
@@ -192,6 +254,12 @@ const validParsed = parsed => object(parsed) && Array.isArray(parsed.transaction
     (validDay(parsed.bill.start) && validDay(parsed.bill.end) && parsed.bill.start <= parsed.bill.end))))
 
 function validatesBackup(section,key,value,sourceIds) {
+  if (section==='budgets') {
+    const [month,currency,category,...extra]=key.split('/')
+    return !extra.length && periodPattern.test(month) && month >= '0001-01' &&
+      inCurrency(currency) && categories.includes(category) && validAmount(value)
+  }
+  if (section==='categoryRules') return rulePattern.test(key) && validRule(value,sourceIds)
   if (section==='messages') {
     return mailPattern.test(key) && object(value) && value.id===key && sourceIds.includes(value.source) &&
       typeof value.received === 'string' && Number.isFinite(Date.parse(value.received)) &&
@@ -235,11 +303,12 @@ export function mergeBackup(state,backup,mode) {
   requireInput(object(backup) && backup.app==='bill-radar' && backup.version===1 && backup.mode===mode,'備份格式、版本或工作區模式不符')
   const sourceIds=state.sources.map(source=>source.id).sort()
   requireInput(Array.isArray(backup.sourceIds) && JSON.stringify([...backup.sourceIds].sort())===JSON.stringify(sourceIds),'備份的來源 ID 與目前工作區不符')
-  requireInput(object(backup.records) && Object.keys(backup.records).length===backupFields.length,'備份缺少必要資料')
+  requireInput(object(backup.records) && baseBackupFields.every(field=>Object.hasOwn(backup.records,field)) &&
+    Object.keys(backup.records).every(field=>backupFields.includes(field)),'備份缺少必要資料或包含不支援的欄位')
   const additions={}
   let added=0, retained=0
   for (const section of backupFields) {
-    const records=backup.records[section]
+    const records=Object.hasOwn(backup.records,section) ? backup.records[section] : {}
     requireInput(object(records) && Object.entries(records).every(([key,value])=>validatesBackup(section,key,value,sourceIds)),'備份含有無效的 '+section+' 紀錄')
     const existing=state[section] || {}
     const incoming=Object.entries(records).filter(([key])=>!Object.hasOwn(existing,key))
