@@ -1,8 +1,10 @@
 import { localDate, putMessage } from './ledger.js'
 
 export const demoSources = [
-  { id:'bank', name:'玉山銀行', initial:'玉', type:'bank', cardName:'玉山信用卡', coverage:'信用卡消費、銀行入帳與電子帳單' },
-  { id:'wallet', name:'LINE Pay', initial:'LINE', type:'wallet', coverage:'綁卡付款與退款通知' }
+  { id:'bank', name:'玉山銀行', initial:'玉', type:'bank', cardName:'玉山信用卡', coverage:'信用卡消費、銀行入帳與電子帳單',
+    senders:['alerts@bank.example'],subjects:['消費','薪資','收入','入帳','退款','電子帳單','繳卡'] },
+  { id:'wallet', name:'LINE Pay', initial:'LINE', type:'wallet', coverage:'綁卡付款與退款通知',
+    senders:['alerts@wallet.example'],subjects:['付款','退款','儲值'] }
 ]
 
 export function seedDemo(state, now = new Date()) {

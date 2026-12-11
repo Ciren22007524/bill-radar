@@ -1,0 +1,87 @@
+import { isDeepStrictEqual } from 'node:util'
+import { requireInput, validParsed } from './finance.js'
+import { localDate, putMessage } from './ledger.js'
+import { coverageKinds, sourceMatch, validSourceSettings } from './source-config.js'
+import { validDay } from './wealth.js'
+
+const text=value=>typeof value==='string'?value.trim():''
+const phrases=(value,separator)=>typeof value==='string'?[...new Set(value.split(separator).map(text).filter(Boolean))]:[]
+const epoch=day=>Date.parse(day+'T00:00:00+08:00')
+const dayMs=86400000
+
+export function sourceInput(input) {
+  const settings={
+    senders:[...new Set(phrases(input.senders,/[\s,，;；]+/u).map(value=>value.toLowerCase()))],
+    subjects:phrases(input.subjects,/\r?\n/u),
+    coverageTypes:input.coverageTypes,
+    coverage:text(input.coverage),
+    enabled:input.enabled
+  }
+  requireInput(validSourceSettings(settings),'請填寫有效寄件地址、每行一個主旨片語及涵蓋範圍')
+  return settings
+}
+
+export function sourceDefaults(source) {
+  return {
+    ...source, coverage:source.coverage || '', enabled:source.enabled!==false,
+    coverageTypes:source.coverageTypes || (source.type==='bank'?coverageKinds:['expense','refund','transfer'])
+  }
+}
+
+export function syncInterval(source,start,replay) {
+  if (replay) return { from:epoch(replay.from),until:epoch(replay.to)+dayMs,fromDay:replay.from,toDay:replay.to }
+  const from=(Date.parse(source.lastSync) || start)-(source.lastSync?2:90)*dayMs
+  return { from,until:start+1,fromDay:localDate(new Date(from)),toDay:localDate(new Date(start)) }
+}
+
+export function replayInput(input,sources,today) {
+  const { source,from,to }=input
+  const chosen=sources.filter(item=>item.enabled && (!source || item.id===source))
+  requireInput(typeof source==='string' && chosen.length,'請選擇已啟用的來源')
+  requireInput(validDay(from) && validDay(to) && from<=to && to<=today,'請確認起訖日期，迄日不可在未來')
+  return { source,from,to }
+}
+
+function parseRecord(message,parser) {
+  const { id,source,subject,received,body,sender }=message
+  return putMessage({ messages:{} },{ id,source,subject,received,body,...(sender?{ sender }:{}) },(body,record)=>{
+    const parsed=parser(body,record)
+    if (!validParsed(parsed) || (!parsed.bill && !parsed.transactions.length)) throw new Error('解析結果缺少必要交易或帳單欄位')
+    return parsed
+  })
+}
+
+export function samplePreview(source,input,parser,now=new Date()) {
+  const { body }=input
+  requireInput(typeof body==='string' && body.trim() && Buffer.byteLength(body)<=64*1024,'請貼上 64 KB 內的通知純文字')
+  const sender=text(input.sender),subject=text(input.subject)
+  requireInput(sender.length<=350 && subject.length<=250,'寄件者或主旨超出長度')
+  const matches=sourceMatch(source,sender,subject)
+  const rule={ enabled:matches.enabled,sender:sender?matches.sender:null,subject:subject?matches.subject:null }
+  const parsed=parseRecord({ id:'sample-preview',source:source.id,subject,sender,body,received:now.toISOString() },parser)
+  if (parsed.status==='error') return { rule, error:parsed.error || '通知格式無法解析' }
+  return { rule, parsed:parsed.parsed }
+}
+
+export function ingestMessage(state,message,parser,now=new Date()) {
+  const record=parseRecord(message,parser)
+  const previous=state.messages[record.id]
+  if (record.status==='error') {
+    const reason=record.error || '通知格式無法解析'
+    const limited=String(reason).slice(0,300)
+    if (previous?.status==='ok' && previous.source===record.source) {
+      const { error,...fields }=record
+      state.messages[record.id]={ ...fields,status:'ok',parsed:previous.parsed,retryError:limited,retryAt:now.toISOString() }
+    } else state.messages[record.id]={ ...record,error:limited }
+    return 'failed'
+  }
+  const unchanged=previous && previous.status===record.status && !previous.retryError &&
+    previous.source===record.source && previous.subject===record.subject && previous.received===record.received &&
+    previous.body===record.body && isDeepStrictEqual(previous.parsed,record.parsed)
+  state.messages[record.id]=record
+  return unchanged?'unchanged':previous?'updated':'added'
+}
+
+export const sourceStats = (source,window) => ({
+  source:source.id,from:window.fromDay,to:window.toDay,read:0,added:0,updated:0,unchanged:0,skipped:0,ambiguous:0,failed:0,state:'waiting'
+})

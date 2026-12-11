@@ -4,7 +4,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs'
 import { resolve, extname } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { categories, ledger, localDate, putMessage, sortedRules, transactionKinds, zones } from './ledger.js'
+import { categories, ledger, localDate, parse, sortedRules, transactionKinds, zones } from './ledger.js'
 import { InputError, annualCsv, billCalendar, budgetInput, categoryRuleInput, createBackup, exportCsv, mergeBackup, monthlyReports, paymentStatuses, recurringSuggestions, recurringView, requireInput, subscriptionInput, transactionInput } from './finance.js'
 import { demoSources, seedDemo } from './demo.js'
 import { getProfile, syncSource, token } from './gmail.js'
@@ -20,6 +20,9 @@ import { addBatchRecord, applyBatch, undoBatch } from './transaction-workspace.j
 import { exchangeReport, holdingInput, holdingsView, isCurrency, netWorth, rateInput, validDay } from './wealth.js'
 import { scheduleInput, scheduledCashflow } from './cash-schedules.js'
 
+import { sourceMatch, validSourceSettings } from './source-config.js'
+import { ingestMessage, replayInput, samplePreview, sourceDefaults, sourceInput, sourceStats, syncInterval } from './sync-workspace.js'
+
 const env = process.env
 const real = env.BILL_RADAR_MODE === 'gmail'
 const config = { clientId:env.GOOGLE_CLIENT_ID, clientSecret:env.GOOGLE_CLIENT_SECRET, owner:env.BILL_RADAR_OWNER?.toLowerCase(), origin:env.BILL_RADAR_ORIGIN }
@@ -31,6 +34,7 @@ if (real) {
   configured = JSON.parse(readFileSync(env.BILL_RADAR_SOURCES || './sources.json','utf8'))
   if (!Array.isArray(configured) || configured.length !== 2 || !['bank','wallet'].every(type => configured.filter(source => source.type === type).length === 1) || new Set(configured.map(source => source.id)).size !== 2 || configured.some(source => !/^[a-z0-9_-]+$/i.test(source.id) || ['manual','csv'].includes(source.id) || !source.name || !source.senders?.length || !source.subjects?.length || source.senders.some(sender => !/^[^\s{}"]+@[^\s{}"]+\.[^\s{}"]+$/.test(sender)))) throw new Error('Configure one bank and one wallet with unique source IDs, sender allowlists, and subject phrases.')
   configured.forEach(source => { source.senders = source.senders.map(sender => sender.toLowerCase()) })
+  if (configured.some(source=>!validSourceSettings(sourceDefaults(source)))) throw new Error('Check the deployed finance source address, subject, and coverage settings.')
 }
 const adapters = new Map()
 if (real) {
@@ -40,7 +44,8 @@ if (real) {
     adapters.set(source.id,adapter)
   }
 }
-const receive = message => putMessage(state,message,adapters.get(message.source))
+const parserFor = source => adapters.get(source) || parse
+const receive = message => ingestMessage(state,message,parserFor(message.source))
 const directory = resolve(env.BILL_RADAR_DATA_DIR || './data')
 mkdirSync(directory,{ recursive:true, mode:0o700 })
 const filename = resolve(directory,real ? 'gmail.json' : 'demo.json')
@@ -48,60 +53,119 @@ let state
 try { state = JSON.parse(readFileSync(filename,'utf8')) }
 catch (error) { if (error.code !== 'ENOENT') throw error }
 state ||= { messages:{}, decisions:{}, classifications:{}, statementDecisions:{}, sources:[] }
-state.sources = configured.map(source => ({ ...state.sources.find(item => item.id === source.id), ...source }))
+function configuredSources(settings=state.sourceSettings) {
+  return configured.map(source=>({ ...state.sources.find(item=>item.id===source.id),...sourceDefaults(source),...settings?.[source.id] }))
+}
+state.sources=configuredSources()
 const save = (record=state) => {
   writeFileSync(filename + '.tmp',JSON.stringify(record),{ mode:0o600 })
   renameSync(filename + '.tmp',filename)
 }
 if (!real && state.demoRevision !== 3) { seedDemo(state); save() }
-if (real) save()
+const interrupted=(state.syncRuns || []).filter(run=>run.status==='running')
+for (const run of interrupted) {
+  run.status='interrupted'
+  run.finished=new Date().toISOString()
+  for (const source of run.sources.filter(item=>['waiting','running'].includes(item.state))) source.state='interrupted'
+}
+if (real || interrupted.length) save()
+
 let pending
 function markSyncError(source,error,started) {
-  source.error=error.message
+  source.error=String(error.message || '無法完成 Gmail 同步').slice(0,300)
   source.attempt=started
   source.errorStreak=(source.errorStreak || 0)+1
   source.issueSince ||= started
 }
 
-async function runSync() {
-  if (pending) return pending
-  pending = (async () => {
-    const started = new Date().toISOString()
-    if (real) {
-      if (!state.refresh) throw new Error('請先連線 Gmail')
-      let access
-      try {
-        access = (await token(config,{ grant_type:'refresh_token', refresh_token:state.refresh })).access_token
-        if (!access) throw new Error('Gmail 授權失效')
-      } catch (error) {
-        for (const source of state.sources) markSyncError(source,error,started)
-        save()
-        return
-      }
-      for (const source of state.sources) {
-        source.attempt = started
-        try {
-          await syncSource(source,access,receive)
-          source.lastSync = started
-          delete source.error
-          delete source.errorStreak
-          delete source.issueSince
-        } catch (error) { markSyncError(source,error,started) }
-        save()
-      }
-    } else {
-      seedDemo(state)
-      save()
-    }
-  })()
-  try { await pending } finally { pending = null }
+function matchingSources(sources,sender,subject) {
+  return sources.filter(item=>{
+    const match=sourceMatch(item,sender,subject)
+    return match.enabled && match.sender && match.subject
+  })
 }
 
-const syncTimer = setInterval(() => {
-  if (!real || state.refresh) runSync().catch(error => console.error('Background sync failed:',error.message))
-}, Number(env.BILL_RADAR_SYNC_INTERVAL_MS || 600_000))
+function matchesSource(source,sender,subject) {
+  const matches=matchingSources(state.sources,sender,subject)
+  if (matches.length===1) return matches[0].id===source.id?'match':'skip'
+  return matches.some(item=>item.id===source.id)?'conflict':'skip'
+}
+
+function runDemoSource(source,window,stats) {
+  for (const record of Object.values(state.messages)) {
+    if (record.source!==source.id || !record.id.startsWith('demo-')) continue
+    const received=Date.parse(record.received)
+    if (received<window.from || received>=window.until) continue
+    stats.read++
+    const sender=record.sender || configured.find(item=>item.id===source.id)?.senders[0]
+    const match=matchesSource(source,sender,record.subject)
+    if (match!=='match') {
+      stats.skipped++
+      if (match==='conflict') stats.ambiguous++
+      continue
+    }
+    stats[receive({ ...record,sender })]++
+  }
+}
+
+async function executeSync(run,targets,replay) {
+  let access
+  let connectionError
+  if (real) {
+    try {
+      requireInput(state.refresh,'請先連線 Gmail')
+      access=(await token(config,{ grant_type:'refresh_token',refresh_token:state.refresh })).access_token
+      requireInput(access,'Gmail 授權失效')
+    } catch (error) { connectionError=error }
+  }
+  for (const { source,stats,window } of targets) {
+    stats.state='running'
+    if (!replay) source.attempt=run.started
+    try {
+      if (connectionError) throw connectionError
+      if (real) await syncSource(source,access,receive,{ window,stats,matches:(sender,subject)=>matchesSource(source,sender,subject) })
+      else runDemoSource(source,window,stats)
+      if (!replay) {
+        source.lastSync=run.started
+        delete source.error
+        delete source.errorStreak
+        delete source.issueSince
+      }
+      stats.state=stats.failed || stats.ambiguous?'issues':'completed'
+    } catch (error) {
+      stats.state='error'
+      stats.error=String(error.message || '無法完成同步').slice(0,300)
+      if (!replay) markSyncError(source,error,run.started)
+    }
+    save()
+  }
+  run.status=run.sources.some(item=>item.state==='error' || item.state==='issues')?'issues':'completed'
+  run.finished=new Date().toISOString()
+  save()
+  return run
+}
+
+function runSync(kind='scheduled',replay) {
+  if (pending) return pending
+  const started=Date.now()
+  const targets=state.sources.filter(source=>source.enabled && (!replay?.source || source.id===replay.source))
+    .map(source=>{
+      const window=syncInterval(source,started,replay)
+      return { source,window,stats:sourceStats(source,window) }
+    })
+  if (!targets.length) return Promise.resolve(null)
+  const run={ id:randomUUID(),kind,started:new Date(started).toISOString(),status:'running',sources:targets.map(target=>target.stats) }
+  state.syncRuns=[run,...(state.syncRuns || [])].slice(0,40)
+  save()
+  pending=Promise.resolve().then(()=>executeSync(run,targets,replay)).finally(()=>{ pending=null })
+  return pending
+}
+
+const syncTimer=setInterval(()=>{
+  if (!real || state.refresh) runSync().catch(error=>console.error('Background sync failed:',error.message))
+},Number(env.BILL_RADAR_SYNC_INTERVAL_MS || 600_000))
 syncTimer.unref()
-if (real && state.refresh) runSync().catch(error => console.error('Startup sync failed:',error.message))
+if (real && state.refresh) runSync('startup').catch(error=>console.error('Startup sync failed:',error.message))
 
 const mode = real ? 'gmail' : 'demo'
 const importRequestLimit = 2 * 1024 * 1024
@@ -509,10 +573,20 @@ function updateCsvTemplate(input) {
   persist({ csvTemplates })
 }
 
+function saveSourceSettings(input) {
+  requireInput(state.sources.some(item=>item.id===input.id),'找不到指定來源')
+  const sourceSettings={ ...state.sourceSettings }
+  if (input.action==='reset') delete sourceSettings[input.id]
+  else sourceSettings[input.id]=sourceInput(input)
+  const sources=configuredSources(sourceSettings)
+  persist({ sourceSettings,sources })
+}
+
 function sourceViews() {
-  return state.sources.map(({ id,name,initial,type,cardName,coverage,lastSync,error,attempt,errorStreak,issueSince }) => ({
-    id,name,initial,type,cardName,coverage,lastSync,error,attempt,errorStreak,issueSince,
-    failures:Object.values(state.messages).filter(entry => entry.source === id && entry.status === 'error').map(({ id,subject,error }) => ({ id,subject,error }))
+  return state.sources.map(({ id,name,initial,type,cardName,coverage,coverageTypes,senders,subjects,enabled,lastSync,error,attempt,errorStreak,issueSince }) => ({
+    id,name,initial,type,cardName,coverage,coverageTypes,senders,subjects,enabled,lastSync,error,attempt,errorStreak,issueSince,
+    customized:Object.hasOwn(state.sourceSettings || {},id),parser:adapters.has(id)?'custom':'basic',
+    failures:Object.values(state.messages).filter(entry => entry.source === id && (entry.status === 'error' || entry.retryError)).map(({ id,subject,error,retryError }) => ({ id,subject,error:retryError || error,retained:Boolean(retryError) }))
   }))
 }
 
@@ -581,7 +655,7 @@ function snapshot() {
     id,operation:batch.operation,created:batch.created,count:Object.keys(batch.anchors).length,undone:batch.undone
   }))
   return {
-    ...view, reports, sources, importBatches, accounts, monthlyCloses,csvTemplates,batchOperations,
+    ...view, reports, sources,syncRuns:state.syncRuns || [], importBatches, accounts, monthlyCloses,csvTemplates,batchOperations,
     projects:projectSummary(state.projects,view.transactions),
     accountRules:Object.entries(state.accountRules || {}).map(([id,rule])=>({ ...rule,id })),
     cashflow:cashflowView(view,accounts,installments,state.cashGoals,today,schedules),installments,
@@ -630,7 +704,7 @@ const server = createServer(async (request,response) => {
         state.session = { value:hash(sid).toString('hex'), expiry:Date.now()+30*86400_000 }
         save()
         response.setHeader('Set-Cookie',[cookie('br_session',sid,30*86400),cookie('br_oauth','',0)])
-        runSync().catch(error => console.error('Initial sync failed:',error.message))
+        runSync('startup').catch(error => console.error('Initial sync failed:',error.message))
         return redirect(response,'/')
       } catch (error) {
         console.error('OAuth failed:',error.message)
@@ -640,6 +714,7 @@ const server = createServer(async (request,response) => {
     if (path.startsWith('/api/')) {
       if (!authorized) return data(response,{ login:true },401)
       if (request.method === 'GET' && path === '/api/dashboard') return data(response,snapshot())
+      if (request.method === 'GET' && path === '/api/sync-history') return data(response,{ runs:state.syncRuns || [],sources:sourceViews() })
       if (request.method === 'GET' && path === '/api/alerts') return data(response,{ alerts:alertsView() })
       if (request.method === 'GET' && path === '/api/import-template.csv') {
         return download(response,'bill-radar-import-template.csv','text/csv','\uFEFF交易日期,交易說明,類型,分類,金額,幣別,卡片末四碼\r\n')
@@ -682,7 +757,7 @@ const server = createServer(async (request,response) => {
       }
       if (request.method !== 'POST') return data(response,{ error:'找不到此功能' },404)
       if (request.headers['sec-fetch-site'] === 'cross-site' || (real && request.headers.origin !== config.origin) || !request.headers['content-type']?.startsWith('application/json')) return data(response,{ error:'要求無效' },403)
-      const limit=path==='/api/restore'?backupLimit:path.startsWith('/api/import/')?importRequestLimit:8192
+      const limit=path==='/api/restore'?backupLimit:path.startsWith('/api/import/')?importRequestLimit:path==='/api/source-preview'?512*1024:8192
       const input = await readInput(request,limit)
       if (path === '/api/import/columns') return data(response,describeCsv(input.csv))
       if (path === '/api/import/preview') return data(response,{ ...previewCsv(input.csv,ledger(state).transactions,localDate(),input.mapping),attempt:randomUUID() })
@@ -694,11 +769,27 @@ const server = createServer(async (request,response) => {
         const removed=undoImport(input.id)
         return data(response,{ ...snapshot(),importResult:{ removed } })
       }
+      if (path === '/api/source-preview') {
+        const source=state.sources.find(item=>item.id===input.id)
+        requireInput(source,'找不到指定來源')
+        const rules=input.draft?{ ...source,...sourceInput(input.draft) }:source
+        const sample=samplePreview(rules,input,parserFor(source.id))
+        const matching=matchingSources(state.sources.map(item=>item.id===source.id?rules:item),input.sender,input.subject)
+        sample.rule.conflicts=matching.length>1 && matching.some(item=>item.id===source.id)?matching.map(item=>item.id):[]
+        return data(response,sample)
+      }
+      if (path === '/api/sync-replay') {
+        if (pending) return data(response,{ error:'另一個同步正在進行，請稍後再重跑' },409)
+        const replay=replayInput(input,state.sources,localDate())
+        if (real) requireInput(state.refresh,'請先連線 Gmail')
+        runSync('replay',replay).catch(error=>console.error('Replay failed:',error.message))
+        return data(response,snapshot(),202)
+      }
       if (path === '/api/restore') {
         requireInput(input.confirm === true,'請確認要合併還原備份')
         if (pending) return data(response,{ error:'同步進行中，請稍後再還原' },409)
         const { combined,added,retained } = mergeBackup(state,input.backup,mode)
-        persist(combined)
+        persist({ ...combined,sources:configuredSources(combined.sourceSettings) })
         return data(response,{ ...snapshot(), restore:{ added,retained } })
       } else if (path === '/api/transaction') {
         updateTransaction(input,localDate())
@@ -752,11 +843,15 @@ const server = createServer(async (request,response) => {
         updateCategoryRule(input)
       } else if (path === '/api/subscription') {
         updateSubscription(input,localDate())
+      } else if (path === '/api/source-settings') {
+        if (pending) return data(response,{ error:'請等目前同步完成，再更新來源規則' },409)
+        saveSourceSettings(input)
       } else if (path === '/api/sync') {
-        await runSync()
+        requireInput(state.sources.some(item=>item.enabled),'請先啟用至少一個同步來源')
+        await runSync('manual')
       } else if (path === '/api/retry') {
         const record = state.messages[input.id]
-        if (!record || record.status !== 'error') return data(response,{ error:'找不到待重試的通知' },404)
+        if (!record || !(record.status === 'error' || record.retryError)) return data(response,{ error:'找不到待重試的通知' },404)
         receive(record)
         save()
       } else if (path === '/api/review') {

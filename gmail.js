@@ -1,9 +1,15 @@
+import { senderAddress, sourceMatch } from './source-config.js'
+
 const gmailRoot = 'https://gmail.googleapis.com/gmail/v1/users/me'
 const tokenUrl = 'https://oauth2.googleapis.com/token'
 
 async function json(url, options) {
   const response = await fetch(url, { ...options, signal:AbortSignal.timeout(20_000) })
-  if (!response.ok) throw new Error('Gmail 連線失敗（HTTP ' + response.status + '）')
+  if (!response.ok) {
+    const error=new Error('Gmail 連線失敗（HTTP '+response.status+'）')
+    error.status=response.status
+    throw error
+  }
   return response.json()
 }
 
@@ -35,25 +41,60 @@ function htmlText(html) {
     })
 }
 
-export async function syncSource(source, access, receive) {
+export async function syncSource(source, access, receive, { window, stats, matches }) {
   const headers = { Authorization:'Bearer ' + access }
-  const after = Math.floor((source.lastSync ? new Date(source.lastSync).getTime() - 2*86400000 : Date.now() - 90*86400000)/1000)
-  const query = 'after:' + after + ' {' + source.senders.map(sender => 'from:' + sender).join(' ') + '} {' + source.subjects.map(subject => 'subject:"' + subject.replace(/["\\]/g,'') + '"').join(' ') + '}'
-  let pageToken = ''
-  do {
-    const search = new URLSearchParams({ q:query, maxResults:'100' })
-    if (pageToken) search.set('pageToken',pageToken)
-    const page = await json(gmailRoot + '/messages?' + search,{ headers })
-    for (const hit of page.messages || []) {
-      const message = await json(gmailRoot + '/messages/' + encodeURIComponent(hit.id) + '?format=full',{ headers })
-      const from = header(message,'from')
-      const sender = (/<([^<>]+)>\s*$/.exec(from)?.[1] || from).trim().toLowerCase()
-      const subject = header(message,'subject')
-      if (!source.senders.includes(sender) || !source.subjects.some(phrase => subject.includes(phrase))) continue
-      const plain = textParts(message.payload,'text/plain').join('\n')
-      const body = plain || htmlText(textParts(message.payload,'text/html').join('\n'))
-      receive({ id:'gmail-' + hit.id, source:source.id, subject, received:new Date(Number(message.internalDate)).toISOString(), body })
+  const after=Math.floor(window.from/1000)-1
+  const before=Math.ceil(window.until/1000)
+  const query = 'after:' + after + ' before:' + before +
+    ' {' + source.senders.map(sender => 'from:' + sender).join(' ') + '}'
+  const metadata=new URLSearchParams([['format','metadata'],['metadataHeaders','From'],['metadataHeaders','Subject']])
+  const seen=new Set()
+  const within=message=>{
+    const stamp=Number(message.internalDate)
+    return Number.isFinite(stamp) && stamp>=window.from && stamp<window.until
+  }
+  const allowed=message=>{
+    const sender=senderAddress(header(message,'from'))
+    const subject=header(message,'subject')
+    if (matches) return matches(sender,subject)
+    const rule=sourceMatch(source,sender,subject)
+    return rule.enabled && rule.sender && rule.subject?'match':'skip'
+  }
+  const accept=message=>{
+    const match=within(message)?allowed(message):'skip'
+    if (match==='match') return true
+    stats.skipped++
+    if (match==='conflict') stats.ambiguous++
+    return false
+  }
+  const getMessage=async endpoint=>{
+    try { return await json(endpoint,{ headers }) } catch (error) {
+      if (error.status!==404 && error.status!==410) throw error
+      return null
     }
-    pageToken = page.nextPageToken
+  }
+  let pageToken=''
+  do {
+    const search=new URLSearchParams({ q:query,maxResults:'100' })
+    if (pageToken) search.set('pageToken',pageToken)
+    const page=await json(gmailRoot+'/messages?'+search,{ headers })
+    for (const hit of page.messages || []) {
+      if (seen.has(hit.id)) continue
+      seen.add(hit.id)
+      const endpoint=gmailRoot+'/messages/'+encodeURIComponent(hit.id)
+      const summary=await getMessage(endpoint+'?'+metadata)
+      stats.read++
+      if (!summary) { stats.skipped++; continue }
+      if (!accept(summary)) continue
+      const message=await getMessage(endpoint+'?format=full')
+      if (!message) { stats.skipped++; continue }
+      if (!accept(message)) continue
+      const plain=textParts(message.payload,'text/plain').join('\n')
+      const body=plain || htmlText(textParts(message.payload,'text/html').join('\n'))
+      const outcome=receive({ id:'gmail-'+hit.id,source:source.id,sender:senderAddress(header(message,'from')),
+        subject:header(message,'subject'),received:new Date(Number(message.internalDate)).toISOString(),body })
+      stats[outcome]++
+    }
+    pageToken=page.nextPageToken
   } while (pageToken)
 }

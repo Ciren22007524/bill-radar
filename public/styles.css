@@ -436,3 +436,13 @@ button.fixed-row:hover,button.statement-row:hover { background:#faf9ff }
 .exchange-details summary { color:var(--purple); cursor:pointer; font-weight:750 }
 .exchange-details>div { max-height:340px; overflow:auto; margin-top:5px }
 .exchange-row:hover { background:#faf9ff }
+
+.source-rule-card { padding:12px 0; border-top:1px solid var(--line) }
+.source-rules-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-top:8px; font-size:11px }
+.source-rules-list p { color:var(--muted); overflow-wrap:anywhere; margin-top:3px }
+.source-coverage-tags { margin-top:9px }
+.parser-label { color:var(--muted); font-size:10px; align-self:center; margin-right:auto }
+.source-coverage { border:1px solid var(--line); border-radius:9px; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px 8px; padding:8px }
+.source-coverage legend { color:var(--muted); font-size:11px; padding-inline:4px }
+.parse-preview-row { grid-template-columns:minmax(0,1fr) auto; }
+.sync-run-source { margin-top:10px }

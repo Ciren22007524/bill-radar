@@ -1,3 +1,4 @@
+import { validSourceSettings } from './source-config.js'
 import { reportEffect } from './transaction-details.js'
 import { annualSummary } from './public/reporting.js'
 import { categories, dateValue, money, normalizeRuleText, transactionKinds, zones } from './ledger.js'
@@ -225,7 +226,7 @@ export function monthlyReports(transactions,budgets = {}) {
 
 const rulePattern = /^rule-[a-f\d-]{36}$/
 const baseBackupFields = ['messages','manual','edits','decisions','classifications','statementDecisions','billPayments','subscriptions']
-const optionalBackupFields = ['budgets','categoryRules','importBatches','installments','accounts','accountAssignments','accountPairs','monthlyCloses','cashGoals','csvTemplates','balanceChecks','splits','advances','repayments','accountRules','projects','transactionLabels','holdings','exchangeRates','netWorthSnapshots','cashSchedules','scheduleLinks']
+const optionalBackupFields = ['budgets','categoryRules','importBatches','installments','accounts','accountAssignments','accountPairs','monthlyCloses','cashGoals','csvTemplates','balanceChecks','splits','advances','repayments','accountRules','projects','transactionLabels','holdings','exchangeRates','netWorthSnapshots','cashSchedules','scheduleLinks','sourceSettings']
 const backupFields = [...baseBackupFields,...optionalBackupFields]
 
 function validRule(rule,sourceIds) {
@@ -262,7 +263,7 @@ const validCard = value => value === '' || (typeof value === 'string' && cardPat
 const validFields = entry => object(entry) && typeof entry.title === 'string' && entry.title.length > 0 &&
   validAmount(entry.amount) && inCurrency(entry.currency) && transactionKinds.includes(entry.kind) &&
   categories.includes(entry.category) && validDay(entry.day) && validCard(entry.card)
-const validParsed = parsed => object(parsed) && Array.isArray(parsed.transactions) &&
+export const validParsed = parsed => object(parsed) && Array.isArray(parsed.transactions) &&
   parsed.transactions.every(row => validFields(row) && (row.time === null || Number.isFinite(row.time)) &&
     ['payment','reference','original','billPeriod','statementType'].every(key=>optionalText(row[key])) &&
     (row.billPayment === undefined || typeof row.billPayment === 'boolean')) &&
@@ -303,6 +304,7 @@ function validatesBackup(section,key,value,sourceIds) {
       Object.entries(columns).every(([key,label])=>allowed.includes(key) && typeof label==='string' && validTitle(label)) &&
       new Set(Object.values(columns)).size===Object.keys(columns).length
   }
+  if (section==='sourceSettings') return sourceIds.includes(key) && validSourceSettings(value)
   if (section==='holdings') return /^holding-[a-f\d-]{36}$/.test(key) && object(value) && typeof value.name==='string' &&
     value.name.trim().length>0 && value.name.length<=100 && ['asset','liability'].includes(value.kind) && inCurrency(value.currency) &&
     object(value.values) && Object.keys(value.values).length>0 && Object.entries(value.values).every(([day,amount])=>validDay(day) && validAmount(amount,true))
@@ -360,7 +362,7 @@ function validatesBackup(section,key,value,sourceIds) {
     return mailPattern.test(key) && object(value) && value.id===key && sourceIds.includes(value.source) &&
       typeof value.received === 'string' && Number.isFinite(Date.parse(value.received)) &&
       typeof value.subject === 'string' && typeof value.body === 'string' &&
-      (value.status==='ok' ? validParsed(value.parsed) : value.status==='error' && typeof value.error === 'string')
+      (value.status==='ok' ? validParsed(value.parsed) && optionalText(value.retryError) : value.status==='error' && typeof value.error === 'string')
   }
   if (section==='manual') return manualPattern.test(key) && validFields(value) &&
     (value.importId===undefined || typeof value.importId==='string' && importPattern.test(value.importId)) &&

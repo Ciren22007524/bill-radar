@@ -44,7 +44,7 @@ const app = document.querySelector('#app')
 const dialog = document.querySelector('#dialog')
 let advancedSearch, csvPreview, csvFile, deviceEnabled=false
 let model, month, currency = 'TWD', filter = 'all', search = '', busy = false, toastTimeout, focusReturn
-const secondaryPages = [['alerts','通知中心'],['installments','分期付款預測'],['accounts','帳戶餘額'],['closing','月底結帳'],['cashflow','現金流與目標'],['balance-checks','帳戶餘額核對'],['annual','年度報表'],['advances','代墊還款'],['projects','專案與標籤'],['wealth','資產負債與淨值'],['exchange-report','年度匯率換算'],['schedules','週期現金流']]
+const secondaryPages = [['alerts','通知中心'],['installments','分期付款預測'],['accounts','帳戶餘額'],['closing','月底結帳'],['cashflow','現金流與目標'],['balance-checks','帳戶餘額核對'],['annual','年度報表'],['advances','代墊還款'],['projects','專案與標籤'],['wealth','資產負債與淨值'],['exchange-report','年度匯率換算'],['schedules','週期現金流'],['source-tools','來源設定與試解析']]
 const page = () => [...nav,...secondaryPages].find(([id]) => location.hash === '#' + id)?.[0] || 'overview'
 const current = () => model.today.slice(0,7)
 const isLocalTransaction = entry => ['manual','csv'].includes(entry.source)
@@ -68,7 +68,7 @@ const problemCount = () => model.review.length + model.sources.reduce((sum,sourc
 function header() {
   const active = page()
   const [,title] = [...nav,...secondaryPages].find(([id]) => id===active)
-  const description = { overview:'掌握每月收支、帳單與同步狀態。', transactions:'查詢交易明細與來源通知。', bills:'查看繳款進度、到期提醒與帳單對帳明細。', recurring:'追蹤訂閱、固定扣款和最近一次金額變動。', reports:'查看各分類預算與近六個月收支。', sources:'查看信箱連線、涵蓋範圍與待核對項目。', alerts:'查看預算、帳單到期與來源異常提醒。', installments:'查看每期金額、剩餘期數與未來六個月應計金額。', accounts:'設定期初餘額、歸戶交易與配對轉帳。', closing:'核對各月的帳務問題與結帳進度。', cashflow:'查看未來 90 天的已知收付及儲蓄進度。', 'balance-checks':'比較實際餘額和帳簿估算，追查未歸戶交易。', annual:'比較全年逐月收支與分類支出。', advances:'查看自己負擔、已收與待收金額。', projects:'跨月彙整旅遊、搬家或其他活動的交易。', wealth:'比較帳戶、手動估值、待繳帳單與歷史淨值。', 'exchange-report':'依交易日匯率統一檢視年度收支。', schedules:'將每月收入與固定扣款納入現金流預估。' }[active]
+  const description = { overview:'掌握每月收支、帳單與同步狀態。', transactions:'查詢交易明細與來源通知。', bills:'查看繳款進度、到期提醒與帳單對帳明細。', recurring:'追蹤訂閱、固定扣款和最近一次金額變動。', reports:'查看各分類預算與近六個月收支。', sources:'查看信箱連線、涵蓋範圍與待核對項目。', alerts:'查看預算、帳單到期與來源異常提醒。', installments:'查看每期金額、剩餘期數與未來六個月應計金額。', accounts:'設定期初餘額、歸戶交易與配對轉帳。', closing:'核對各月的帳務問題與結帳進度。', cashflow:'查看未來 90 天的已知收付及儲蓄進度。', 'balance-checks':'比較實際餘額和帳簿估算，追查未歸戶交易。', annual:'比較全年逐月收支與分類支出。', advances:'查看自己負擔、已收與待收金額。', projects:'跨月彙整旅遊、搬家或其他活動的交易。', wealth:'比較帳戶、手動估值、待繳帳單與歷史淨值。', 'exchange-report':'依交易日匯率統一檢視年度收支。', schedules:'將每月收入與固定扣款納入現金流預估。', 'source-tools':'測試郵件格式、調整來源規則與查看同步結果。' }[active]
   return '<header class="page-header"><div><div class="eyebrow"><span></span><span class="desktop-eyebrow">個人財務</span><span class="mobile-eyebrow">帳單雷達</span></div><h1>'+title+'</h1><p>'+description+'</p></div><div class="header-actions">'+
     (['overview','reports','closing'].includes(active) || (active==='transactions' && !advancedSearch) ? monthControls() : '')+
     (active==='transactions'?actionButton('new-transaction','補登交易','',true):active==='recurring'?actionButton('new-subscription','新增固定支出','',true):'')+
@@ -136,7 +136,7 @@ function recent() {
 }
 function sourceRow(source,full=false) {
   const review = model.review.filter(item=>[item.entry,...item.options].some(entry=>entry.source===source.id)).length
-  return '<div class="source-row"><span class="source-icon '+(source.type==='wallet'?'wallet-source':'bank-source')+'">'+esc(source.initial||source.name.slice(0,1))+'</span><div class="source-info"><strong>'+esc(source.name)+'</strong><small>'+esc(source.coverage || (source.type==='bank'?'信用卡與入帳通知':'電子支付通知'))+'</small></div><span class="source-status '+(source.error||source.failures.length?'error':'')+'"><i></i>'+(source.error?'連線異常':source.failures.length?'解析異常':source.lastSync?'同步正常':'尚未同步')+'</span></div>'+
+  return '<div class="source-row"><span class="source-icon '+(source.type==='wallet'?'wallet-source':'bank-source')+'">'+esc(source.initial||source.name.slice(0,1))+'</span><div class="source-info"><strong>'+esc(source.name)+'</strong><small>'+esc(source.coverage || (source.type==='bank'?'信用卡與入帳通知':'電子支付通知'))+'</small></div><span class="source-status '+(source.error||source.failures.length?'error':'')+'"><i></i>'+(!source.enabled?'已暫停':source.error?'連線異常':source.failures.length?'解析異常':source.lastSync?'同步正常':'尚未同步')+'</span></div>'+
     (full?'<div class="source-meta">'+icon('clock',16)+' 最後成功同步　'+syncDate(source.lastSync)+(review?' <span>'+review+' 筆待核對</span>':'')+'</div>':'')
 }
 function statuses() {
@@ -343,11 +343,162 @@ function billsPage() {
   return '<section class="panel main-panel"><div class="panel-head"><div><h2>帳單紀錄</h2><p>應繳金額與繳款截止日</p></div>'+link('installments','分期付款預測')+'</div>'+
     (model.bills.length?'<div class="bill-table">'+model.bills.map(bill=>'<button class="bill-row" data-action="bill" data-id="'+esc(bill.mail)+'"><span class="bill-card-icon">'+icon('credit',22)+'</span><span><strong>'+esc(cardName(bill))+' •••• '+esc(bill.card)+'</strong><small>'+prettyMonth(bill.period)+'期 · '+(bill.coverage==='details'?'包含交易明細':'僅涵蓋帳單總額')+' · <em class="bill-status payment-'+bill.paymentStatus.state+'">'+paymentLabel(bill)+'</em></small></span><span class="bill-row-date">'+bill.due+'</span><strong>'+fullMoney(bill.amount,bill.currency)+'</strong>'+icon('right',17)+'</button>').join('')+'</div>':blank('bill','尚無帳單','收到符合來源設定的電子帳單後會在這裡顯示。'))+'</section>'
 }
+const coverageLabels={ expense:'消費／付款',refund:'退款',income:'入帳',transfer:'轉帳／繳費',bill:'電子帳單' }
+const runKinds={ manual:'立即同步',scheduled:'背景同步',startup:'啟動同步',replay:'指定區間重跑' }
+const runStates={ running:'進行中',waiting:'等待',completed:'已完成',issues:'完成，有問題',error:'失敗',interrupted:'已中斷' }
+let sampleState,syncPoll=false
+
+function settingsPayload(form) {
+  const fields=new FormData(form)
+  return {
+    id:form.dataset.id,senders:fields.get('senders'),subjects:fields.get('subjects'),coverage:fields.get('coverage'),
+    coverageTypes:fields.getAll('coverageTypes'),enabled:fields.has('enabled')
+  }
+}
+
+function sourceRuleForm(id,draft=null) {
+  const source=model.sources.find(item=>item.id===id)
+  if (!source) return
+  const rule=draft || source
+  const value=key=>Array.isArray(rule[key])?rule[key].join('\n'):rule[key]
+  const coverage=Object.entries(coverageLabels).map(([kind,label])=>'<label class="editor-check">'+
+    '<input type="checkbox" name="coverageTypes" value="'+kind+'" '+(rule.coverageTypes.includes(kind)?'checked':'')+'><span>'+label+'</span></label>').join('')
+  dialogContent(source.name+' · 來源設定',
+    '<form class="editor" data-form="source-settings" data-id="'+esc(id)+'"><label><span>允許的寄件者</span><textarea name="senders" rows="3" required>'+
+    esc(value('senders'))+'</textarea></label><label><span>主旨包含片語</span><textarea name="subjects" rows="4" required>'+
+    esc(value('subjects'))+'</textarea></label><p>寄件者須完全相符，主旨須包含至少一個片語。每行填一項。</p>'+
+    '<fieldset class="source-coverage"><legend>涵蓋範圍</legend>'+coverage+'</fieldset>'+
+    formInput('coverage','涵蓋範圍備註（選填）',rule.coverage||'','maxlength="200"')+
+    '<label class="editor-check"><input type="checkbox" name="enabled" '+(rule.enabled?'checked':'')+'><span>啟用 Gmail 同步</span></label>'+
+    '<div class="dialog-actions">'+(source.customized?actionButton('reset-source-rules','還原預設',id):'')+
+    actionButton('test-source-draft','先試解析',id)+submitLabel('儲存來源設定')+'</div></form>')
+}
+
+function sourcePreviewForm(id,inputs={},draft=null) {
+  const source=model.sources.find(item=>item.id===id)
+  if (!source) return
+  sampleState={ id,draft }
+  dialogContent(source.name+' · 郵件試解析','<p>只使用貼上的純文字測試，結果不會寫入帳簿。寄件者與主旨可以留空。</p>'+
+    (draft?'<p class="coverage-note">使用尚未儲存的來源規則。</p>':'')+
+    '<form class="editor" data-form="source-preview" data-id="'+esc(id)+'"><div class="editor-grid">'+
+    formInput('sender','測試寄件者（選填）',inputs.sender||'','maxlength="350"')+
+    formInput('subject','測試主旨（選填）',inputs.subject||'','maxlength="250"')+
+    '</div><label><span>通知純文字（請先去識別化）</span><textarea name="body" rows="9" required>'+esc(inputs.body||'')+'</textarea></label>'+
+    '<div class="dialog-actions">'+(draft?actionButton('back-source-draft','返回設定',id):'')+
+    (model.demo?actionButton('sample-mail','填入示範通知',id):'')+submitLabel('試解析')+'</div></form>'+
+    '<div id="mail-preview-result" aria-live="polite"></div>')
+}
+
+function exampleMail(id) {
+  const source=model.sources.find(item=>item.id===id)
+  const kind=source.type==='wallet'?'付款':'消費'
+  return { sender:source.type==='wallet'?'alerts@wallet.example':'alerts@bank.example',subject:kind+'通知',
+    body:['類型：'+kind,'日期：'+model.today+' 09:30','店家：範例咖啡','幣別：TWD','金額：145','分類：餐飲美食'].join('\n') }
+}
+
+function formatParseResult(result) {
+  const label=value=>value===null?'未提供':value?'符合':'不符'
+  const checks=kv([['來源狀態',result.rule.enabled?'已啟用':'已暫停'],['寄件者規則',label(result.rule.sender)],['主旨規則',label(result.rule.subject)],
+    ...(result.rule.conflicts.length?[['多來源規則衝突',result.rule.conflicts.map(sourceName).join('、')]]:[])])
+  if (result.error) return '<h3>解析失敗</h3>'+checks+'<p class="issue-message">'+esc(result.error)+'</p>'
+  const { bill,transactions }=result.parsed
+  const rows=transactions.map(item=>'<div class="statement-row parse-preview-row"><span><strong>'+esc(item.title)+'</strong><small>'+
+    item.day+' · '+esc(kinds[item.kind])+' · '+esc(item.category)+(item.card?' · •••• '+esc(item.card):'')+'</small></span>'+
+    '<strong>'+fullMoney(item.amount,item.currency)+'</strong></div>').join('')
+  return '<h3>解析成功</h3>'+checks+(bill?kv([['帳單期別',bill.period],['應繳金額',fullMoney(bill.amount,bill.currency)],
+    ['截止日期',bill.due],['帳單涵蓋',bill.coverage==='details'?bill.count+' 筆明細':'僅帳單總額']]):'')+rows
+}
+
+async function runSourcePreview(form) {
+  const submitted=Object.fromEntries(new FormData(form))
+  const draft=sampleState?.id===form.dataset.id?sampleState.draft:null
+  const control=form.querySelector('[type="submit"]')
+  const output=dialog.querySelector('#mail-preview-result')
+  control.disabled=true
+  output.innerHTML='<p class="coverage-note">正在試解析…</p>'
+  try {
+    const result=await api('/api/source-preview',{ ...submitted,id:form.dataset.id,draft })
+    if (!form.isConnected || !dialog.open) return
+    if (result.login) { model=result; dialog.close(); render(); return }
+    output.innerHTML=formatParseResult(result)
+  } catch (error) {
+    if (output.isConnected && dialog.open) output.innerHTML='<p class="issue-message">'+esc(error.message)+'</p>'
+  } finally { control.disabled=false }
+}
+
+function syncHistoryPanel() {
+  const rows=model.syncRuns.map(run=>{
+    const count=run.sources.reduce((sum,item)=>sum+item.read,0)
+    const status=runStates[run.status] || '未知狀態'
+    return '<button class="fixed-row" type="button" data-action="sync-details" data-id="'+esc(run.id)+'">'+
+      '<span class="transaction-icon '+(run.status==='issues'?'peach':'lilac')+'">'+icon('clock',18)+'</span><span><strong>'+esc(runKinds[run.kind] || '同步')+
+      '</strong><small>'+syncDate(run.started)+' · 讀取 '+count+' 封</small></span><em class="bill-status">'+status+'</em>'+icon('right',16)+'</button>'
+  }).join('')
+  return '<section class="panel main-panel" id="sync-history-panel"><div class="panel-head"><div><h2>同步紀錄</h2><p>'+
+    (model.demo?'示範郵件 · 最近 40 次':'最近 40 次 Gmail 同步')+'</p></div>'+
+    (model.sources.some(item=>item.enabled)?actionButton('sync-replay','指定區間重跑','',true):'')+'</div>'+
+    (rows||blank('clock','尚無同步紀錄','立即同步或重跑指定日期後即可查看。'))+'</section>'
+}
+
+function sourceToolsPage() {
+  const rows=model.sources.map(item=>'<article class="source-rule-card">'+sourceRow(item,true)+
+    '<div class="source-rules-list"><div><strong>寄件者</strong><p>'+item.senders.map(esc).join('、')+'</p></div><div><strong>主旨</strong><p>'+
+    item.subjects.map(esc).join('、')+'</p></div></div><div class="section-actions source-coverage-tags">'+
+    item.coverageTypes.map(kind=>'<span class="bill-status">'+coverageLabels[kind]+'</span>').join('')+'</div>'+
+    '<div class="dialog-actions"><small class="parser-label">'+(item.parser==='custom'?'部署來源解析器':'內建純文字解析器')+'</small>'+
+    actionButton('test-source','試解析',item.id)+actionButton('edit-source-rules','編輯規則',item.id,true)+'</div></article>').join('')
+  return '<div class="sources-page"><section class="panel main-panel"><div class="panel-head"><div><h2>來源規則</h2><p>'+
+    (model.demo?'設定用於示範郵件。':'設定會在下次同步套用。')+'</p></div>'+link('sources','來源與同步')+'</div>'+rows+'</section>'+syncHistoryPanel()+'</div>'
+}
+
+function showSyncDetails(id) {
+  const run=model.syncRuns.find(item=>item.id===id)
+  if (!run) return
+  const rows=run.sources.map(item=>'<section class="sync-run-source"><h3>'+esc(sourceName(item.source))+'</h3>'+
+    kv([['郵件日期',item.from+' 至 '+item.to],['狀態',runStates[item.state]],['讀取',String(item.read)],
+      ['新增',String(item.added)],['更新',String(item.updated)],['相同紀錄',String(item.unchanged)],['略過',String(item.skipped)],['其中為多來源規則衝突',String(item.ambiguous || 0)],['解析失敗',String(item.failed)]])+
+    (item.error?'<p class="issue-message">'+esc(item.error)+'</p>':'')+'</section>').join('')
+  dialogContent(runKinds[run.kind]+' · '+runStates[run.status],'<p>'+syncDate(run.started)+(run.finished?' 至 '+syncDate(run.finished):'')+
+    '</p>'+rows+'<p>「讀取」包括經過寄件者、主旨與日期檢查的候選郵件。相同紀錄保持原郵件識別碼。</p>')
+}
+
+function replayForm() {
+  const from=new Date(Date.parse(model.today)-6*86400000).toISOString().slice(0,10)
+  const sources=model.sources.filter(item=>item.enabled)
+  if (!sources.length) return
+  dialogContent('指定區間重跑','<p>依郵件收到日期、台北時間搜尋。已存在的郵件會用同一個識別碼更新。</p>'+
+    '<form class="editor" data-form="sync-replay"><label><span>重跑來源</span><select name="source">'+
+    renderOptions([['','所有啟用來源'],...sources.map(item=>[item.id,item.name])],'')+'</select></label><div class="editor-grid">'+
+    formInput('from','開始日期',from,'type="date" max="'+model.today+'" required')+
+    formInput('to','結束日期',model.today,'type="date" max="'+model.today+'" required')+
+    '</div><div class="dialog-actions">'+submitLabel('開始重跑')+'</div></form>')
+}
+
+async function refreshSyncHistory() {
+  if (!model || model.login || busy || syncPoll || page()!=='source-tools') return
+  syncPoll=true
+  try {
+    const previous=model.syncRuns.some(item=>item.status==='running')
+    const result=await api('/api/sync-history')
+    if (busy || page()!=='source-tools' || result.login) return
+    if (previous && !result.runs.some(item=>item.status==='running')) {
+      const next=await api()
+      if (page()==='source-tools' && !busy) { model=next; render() }
+    } else {
+      model.syncRuns=result.runs
+      model.sources=result.sources
+      const target=document.querySelector('#sync-history-panel')
+      if (target && !target.contains(document.activeElement)) target.outerHTML=syncHistoryPanel()
+    }
+  } catch {}
+  finally { syncPoll=false }
+}
+
 function sourcesPage() {
-  return '<div class="sources-page"><section class="panel main-panel"><div class="panel-head"><div><h2>同步來源</h2><p>'+(model.demo?'示範資料 · Gmail 尚未連線':'Gmail 已連線 · 每 10 分鐘自動同步')+'</p></div><span class="minor-icon">'+icon('inbox',19)+'</span></div>'+
+  return '<div class="sources-page"><section class="panel main-panel"><div class="panel-head"><div><h2>同步來源</h2><p>'+(model.demo?'示範資料 · Gmail 尚未連線':'Gmail 已連線 · 每 10 分鐘自動同步')+'</p></div>'+link('source-tools','來源設定與試解析')+'</div>'+
     model.sources.map(source=>'<article class="source-detail">'+sourceRow(source,true)+
       (source.error?'<p class="issue-message">'+icon('warning',16)+esc(source.error)+'</p>':'')+
-      source.failures.map(entry=>'<div class="issue-message">'+icon('warning',16)+'<span>'+esc(entry.subject)+' · '+esc(entry.error)+'</span><button class="button" data-action="retry" data-id="'+esc(entry.id)+'">重新處理</button></div>').join('')+
+      source.failures.map(entry=>'<div class="issue-message">'+icon('warning',16)+'<span>'+esc(entry.subject)+' · '+esc(entry.error)+(entry.retained?' · 保留上次解析結果':'')+'</span><button class="button" data-action="retry" data-id="'+esc(entry.id)+'">重新處理</button></div>').join('')+
       (source.type==='wallet'?'<p class="coverage-note">錢包餘額付款須有電子支付的個別通知才會列入。</p>':'')+'</article>').join('')+
     (!model.demo?'<button class="button logout" data-action="logout">登出工作區</button>':'')+'</section><section class="panel main-panel"><div class="panel-head"><div><h2>待核對</h2><p>'+model.review.length+' 筆需要確認</p></div><span class="minor-icon">'+icon('warning',19)+'</span></div>'+
     (model.review.length?model.review.map((item,index)=>'<button class="review-row" data-action="review" data-id="'+index+'"><span class="transaction-icon peach">'+icon('warning',18)+'</span><span><strong>'+esc(item.entry.title)+'</strong><small>'+esc(sourceName(item.entry.source))+' · '+({ classification:'入帳用途待分類', duplicate:'可能重複的通知', statement:'帳單明細待比對' })[item.type]+'</small></span><strong>'+fullMoney(item.entry.amount,item.entry.currency)+'</strong>'+icon('right',16)+'</button>').join(''):blank('check','所有交易均已核對','需要確認的交易會在這裡顯示。'))+'</section>'+
@@ -361,7 +512,7 @@ function render(focus = '') {
     return
   }
   if (!model) return
-  const main = { overview, transactions:transactionPage, bills:billsPage, recurring:recurringPage, reports:reportsPage, sources:sourcesPage, alerts:alertsPage, installments:installmentsPage, accounts:accountsPage, closing:closingPage, cashflow:cashflowPage, 'balance-checks':balanceChecksPage, annual:annualPage, advances:advancesPage, projects:projectsPage,wealth:wealthPage,'exchange-report':exchangePage,schedules:schedulesPage }[page()]()
+  const main = { overview, transactions:transactionPage, bills:billsPage, recurring:recurringPage, reports:reportsPage, sources:sourcesPage, alerts:alertsPage, installments:installmentsPage, accounts:accountsPage, closing:closingPage, cashflow:cashflowPage, 'balance-checks':balanceChecksPage, annual:annualPage, advances:advancesPage, projects:projectsPage,wealth:wealthPage,'exchange-report':exchangePage,schedules:schedulesPage,'source-tools':sourceToolsPage }[page()]()
   app.innerHTML = navigation()+'<main id="main" class="workspace">'+header()+main+'</main>'
   if (focus) document.getElementById(focus)?.focus()
 }
@@ -1437,6 +1588,19 @@ document.addEventListener('click',event=>{
     location.hash='transactions'
   }
   if (action==='edit-labels') labelsForm(id)
+  if (action==='edit-source-rules') sourceRuleForm(id)
+  if (action==='test-source') sourcePreviewForm(id)
+  if (action==='test-source-draft') {
+    const form=target.closest('form')
+    if (form.reportValidity()) sourcePreviewForm(id,{},settingsPayload(form))
+  }
+  if (action==='back-source-draft') sourceRuleForm(id,sampleState?.draft)
+  if (action==='sample-mail') sourcePreviewForm(id,exampleMail(id),sampleState?.draft)
+  if (action==='reset-source-rules') dialogContent('還原來源預設？','<p>下次同步將改用部署時的設定。已匯入的帳務會保留。</p><div class="dialog-actions">'+
+    actionButton('confirm-source-reset','確認還原',id,true)+'</div>')
+  if (action==='confirm-source-reset') mutate('/api/source-settings',{ id,action:'reset' },'已還原來源預設')
+  if (action==='sync-details') showSyncDetails(id)
+  if (action==='sync-replay') replayForm()
   if (action==='bill') showBill(id)
   if (action==='new-transaction' || action==='edit-transaction') transactionForm(id)
   if (action==='reset-transaction') mutate('/api/transaction',{ id, action:'reset' },'已還原來源欄位')
@@ -1537,6 +1701,9 @@ document.addEventListener('submit',async event=>{
   event.preventDefault()
   if (busy) return
   const fields=new FormData(form)
+  if (form.dataset.form==='source-settings') mutate('/api/source-settings',settingsPayload(form),'已儲存來源設定')
+  if (form.dataset.form==='source-preview') await runSourcePreview(form)
+  if (form.dataset.form==='sync-replay') mutate('/api/sync-replay',Object.fromEntries(fields),'已開始整理指定區間')
   if (form.dataset.form==='advanced-search') {
     const next=Object.fromEntries(fields)
     if ((next.from && next.to && next.from>next.to) || (next.min && next.max && Number(next.min)>Number(next.max))) {
@@ -1657,6 +1824,7 @@ window.addEventListener('hashchange',()=>{
   window.scrollTo(0,0)
   if (page()==='alerts') refreshDevice().catch(()=>{})
   refreshPlanning()
+  refreshSyncHistory()
 })
 async function load() {
   try {
@@ -1676,3 +1844,4 @@ document.addEventListener('visibilitychange',()=>{ if (!document.hidden && !dial
 load()
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{})
 setInterval(refreshAlerts,60_000)
+setInterval(()=>{ if (model?.syncRuns?.some(item=>item.status==='running')) refreshSyncHistory() },1500)
