@@ -525,13 +525,53 @@ async function showCoverage(period=current()) {
       return '<section class="sync-run-source"><h3>'+esc(sourceName(source.source))+'</h3><p>'+esc(configured)+
         (source.enabled?'':' · 已暫停')+'</p>'+(source.coverage?'<p>'+esc(source.coverage)+'</p>':'')+
         (source.error?'<p class="issue-message">'+esc(source.error)+'</p>':'')+
-        kv([['最後成功同步',syncDate(source.lastSync)],['當月郵件',source.received || '無紀錄'],['解析異常',source.failed],
+        kv([['最後成功同步',syncDate(source.lastSync)],['已完整掃描',source.scan.days.scanned+' 天'],
+          ['部分掃描',source.scan.days.partial+' 天'],['無掃描紀錄',source.scan.days.unscanned+' 天'],
+          ['當月郵件',source.received || '無紀錄'],['解析異常',source.failed],
           ...Object.entries(source.kinds).map(([kind,count])=>[coverageLabels[kind] || '待分類入帳',count]),
           ['當期帳單',source.bills.total || '無紀錄'],['僅帳單總額',source.bills.summaryOnly],['附帳單明細',source.bills.withDetails],
-          ['明細已配對',source.bills.matched],['明細已補登',source.bills.backfilled],['明細待核對',source.bills.review]])+'</section>'
+          ['明細已配對',source.bills.matched],['明細已補登',source.bills.backfilled],['明細待核對',source.bills.review]])+
+        (source.scan.rulesChanged?'<p class="coverage-note">來源規則已更新，請依目前規則補抓。</p>':'')+
+        source.scan.gaps.map(({ from,to })=>'<div class="section-actions"><span>'+esc(from===to?from:from+' 至 '+to)+'</span>'+
+          (source.enabled && !model.gmailNeedsPreview?actionButton('fill-scan-gap','補抓這段日期',[source.source,from,to,period].join('/')):'')+'</div>').join('')+
+        '</section>'
     }).join('')
-    dialogContent('每月涵蓋檢查',panel+'<p>「無紀錄」表示工作區沒有存到資料。郵件按收到月份統計，一封信可涵蓋多種類型。帳單則按期別統計。</p>'+sections)
+    dialogContent('每月涵蓋檢查',panel+'<p>掃描範圍按台北時間計算，截至昨天。「已完整掃描」的日期可能沒有通知。郵件按收到月份統計，帳單按期別統計。</p>'+sections)
   } catch (error) { if (loading.isConnected) loading.textContent=error.message }
+}
+
+async function fillScanGap(value) {
+  const [source,from,to,period]=value.split('/')
+  dialogContent('補抓通知','<p id="gap-progress" role="status">正在掃描 '+esc(from)+' 至 '+esc(to)+'…</p>')
+  const progress=dialog.querySelector('#gap-progress')
+  try {
+    const next=await api('/api/sync-replay',{ source,from,to })
+    if (next.login) return
+    const id=next.syncRuns[0]?.id
+    const poll=async()=>{
+      if (!progress.isConnected || !dialog.open) return
+      try {
+        const result=await api('/api/sync-history')
+        if (!progress.isConnected || !dialog.open || result.login) return
+        const run=result.runs.find(item=>item.id===id)
+        if (run?.status==='running') { setTimeout(poll,1000); return }
+        if (!run || ['interrupted','issues'].includes(run.status)) {
+          const stats=run?.sources[0]
+          notify(stats?.error || (stats?.state==='issues'?'已掃描，部分通知需核對':'補抓未完成'))
+        } else notify('已補抓指定日期')
+        showCoverage(period)
+        api().then(latest=>{
+          if (!busy && !latest.login) { model=latest; render() }
+        }).catch(()=>{})
+      } catch (error) { if (progress.isConnected) progress.textContent=error.message }
+    }
+    await poll()
+  } catch (error) {
+    if (progress.isConnected) {
+      progress.textContent=error.message
+      progress.insertAdjacentHTML('afterend','<div class="dialog-actions">'+actionButton('source-coverage','返回涵蓋檢查',period)+'</div>')
+    }
+  }
 }
 
 function showSyncDetails(id) {
@@ -730,7 +770,13 @@ function recurringPage() {
     return '<button class="fixed-row" data-action="edit-subscription" data-id="'+esc(item.id)+'"><span class="transaction-icon lilac">'+icon('clock',18)+'</span><span><strong>'+esc(item.title)+'</strong><small>'+esc(title)+'</small></span><span class="fixed-amount"><strong>'+fullMoney(item.latest?.amount ?? item.amount,item.currency)+'</strong><small>預計 '+prettyDay(item.next)+'</small></span>'+icon('right',16)+'</button>'
   }).join('')
   const candidates = model.suggestions.map(item=>'<div class="fixed-row"><span class="transaction-icon mint">'+icon('music',19)+'</span><span><strong>'+esc(item.title)+'</strong><small>約每月 '+item.day+' 日 · '+fullMoney(item.amount,item.currency)+'</small></span>'+actionButton('track-suggestion','開始追蹤',item.key)+'</div>').join('')
-  return '<div class="sources-page"><section class="panel main-panel"><div class="panel-head"><div><h2>追蹤中</h2><p>'+model.subscriptions.length+' 項固定支出</p></div><span class="minor-icon">'+icon('calendar',19)+'</span></div>'+
+  const anomalies=model.subscriptions.flatMap(item=>item.anomalies.map(anomaly=>({ item,anomaly })))
+  const issues=anomalies.map(({ item,anomaly })=>'<section class="sync-run-source"><h3>'+esc(item.title)+' · '+(anomaly.level==='missing'?'可能漏扣':'可能重複扣款')+'</h3>'+
+    '<p>預計扣款日 '+esc(anomaly.due)+'</p>'+anomaly.transactions.map(row=>
+      '<div class="section-actions">'+actionButton('transaction',esc(row.day+' · '+fullMoney(row.amount,item.currency)),row.id)+'</div>').join('')+'</section>').join('')
+  return '<div class="sources-page"><section class="panel main-panel"><div class="panel-head"><div><h2>扣款異常</h2><p>檢查本月與上月，依預計扣款日前後三天核對。</p></div><span class="minor-icon">'+icon('warning',19)+'</span></div>'+
+    (issues||blank('check','目前沒有扣款異常','開始追蹤固定支出後，會在扣款日經過寬限期時提醒核對。'))+'</section>'+
+    '<section class="panel main-panel"><div class="panel-head"><div><h2>追蹤中</h2><p>'+model.subscriptions.length+' 項固定支出</p></div><span class="minor-icon">'+icon('calendar',19)+'</span></div>'+
     (subscriptions||blank('clock','尚未追蹤固定支出','可新增固定支出，或從扣款建議加入。'))+'</section>'+
     '<section class="panel main-panel"><div class="panel-head"><div><h2>扣款建議</h2><p>依連續月份的扣款日期與店家整理。</p></div><span class="minor-icon">'+icon('radar',19)+'</span></div>'+
     (candidates||blank('check','目前沒有新的建議','累積連續月份的交易後會更新。'))+'</section></div>'
@@ -899,6 +945,7 @@ function showTransaction(id) {
   (model.accounts.suggestions[entry.id]?'<p class="issue-message">有多個歸戶建議，請手動確認帳戶。</p>':'')+
   '<h3>來源證據</h3><ul class="evidence">'+entry.evidence.map(item=>'<li>'+icon(item.statement?'bill':item.source==='manual'?'transactions':'inbox',17)+'<div><strong>'+esc(sourceName(item.source))+(['manual','csv'].includes(item.source)?'':' · '+(item.statement?'電子帳單':'交易通知'))+'</strong><small>'+esc(item.id)+'</small></div></li>').join('')+'</ul>'+
   '<div class="dialog-actions">'+(entry.flagged || entry.kind==='unclassified'?'<a class="button" href="#sources" data-action="close">前往核對</a>':'')+
+  actionButton('transaction-history','交易異動',entry.id)+
   (entry.kind!=='unclassified'?actionButton('assign-account','設定歸屬帳戶',entry.id):'')+
   actionButton('edit-labels','標籤與專案',entry.id)+
   ((['expense','refund'].includes(entry.kind) || entry.splitStale) && !entry.repayment?actionButton('edit-split','拆分交易',entry.id):'')+
@@ -939,6 +986,38 @@ function accountsPage() {
     link('transactions','查看交易')+'</div>'+
     (missing.length?missing.map(transactionRow).join(''):blank('check','目前沒有未歸戶交易','新增帳戶後，可在此查看待歸戶的紀錄。'))+
     (data.unassigned.length>accountListLimit?'<div class="dialog-actions">'+actionButton('more-unassigned','顯示更多')+'</div>':'')+'</section>'+accountRulesPanel()+'</div>'
+}
+
+async function showTransactionHistory(id) {
+  dialogContent('交易異動','<p id="history-loading" role="status">讀取異動紀錄…</p>')
+  const loading=dialog.querySelector('#history-loading')
+  const reasons={ manual:'手動編輯',rule:'規則變更',batch:'批次整理',csv:'CSV 匯入或撤銷',review:'手動核對',
+    sync:'郵件同步',replay:'郵件重跑',trial:'試跑後匯入',retry:'重新處理郵件',restore:'備份還原' }
+  const fields={
+    amount:['金額',row=>fullMoney(row.amount,row.currency)],
+    title:['說明',row=>row.title],day:['交易日',row=>row.day],kind:['類型',row=>kinds[row.kind]],
+    category:['分類',row=>row.category || '無'],categoryRule:['分類套用',row=>row.categoryRule?'自訂規則':'原始或手動分類'],
+    account:['歸戶',row=>row.account?row.account.name+(row.account.method==='rule'?'（規則）':'')+
+      (row.kind==='transfer'?(row.account.direction==='in'?' · 轉入':' · 轉出'):''):'未歸戶'],
+    decisions:['重複核對',row=>(row.decisions || []).map(item=>(item.decision==='merge'?'確認合併':'保留兩筆')+'（'+item.pair.replace('|','、')+'）').join('、') || '無手動決定'],
+    evidence:['來源證據',row=>row.evidence.join('、')]
+  }
+  try {
+    const result=await api('/api/transaction-history?id='+encodeURIComponent(id))
+    if (!loading.isConnected || !dialog.open || result.login) return
+    const activity=result.events.map(event=>{
+      const a=event.before[0],b=event.after[0]
+      const oneToOne=event.before.length===1 && event.after.length===1
+      const differences=oneToOne?Object.entries(fields).filter(([field,[,format]])=>
+        format(a)!==format(b) || (field==='categoryRule' && a.categoryRule!==b.categoryRule))
+        .map(([, [label,format]])=>[label,format(a)+' → '+format(b)]):[]
+      const describe=rows=>rows.map(row=>row.title+' · '+row.day+' · '+fullMoney(row.amount,row.currency)+' · '+row.evidence.length+' 筆來源').join('／') || '無交易'
+      const details=differences.length?differences:[['異動前',describe(event.before)],['異動後',describe(event.after)]]
+      const time=new Intl.DateTimeFormat('zh-TW',{ timeZone:'Asia/Taipei',dateStyle:'medium',timeStyle:'short' }).format(new Date(event.at))
+      return '<section class="sync-run-source"><h3>'+esc(reasons[event.reason] || '帳務異動')+'</h3><p>'+esc(time)+'</p>'+kv(details)+'</section>'
+    }).join('')
+    dialogContent('交易異動',(activity || '<p>目前沒有異動紀錄。</p>')+'<div class="dialog-actions">'+actionButton('transaction','返回交易',id)+'</div>')
+  } catch (error) { if (loading.isConnected) loading.textContent=error.message }
 }
 
 function accountForm(id='') {
@@ -1423,13 +1502,16 @@ function alertList() {
     } else if (item.type==='bill') {
       title=sourceName(item.source)+' •••• '+item.card+(item.level==='overdue'?' 已過截止日':' 即將到期')
       summary=item.days<0?'已逾 '+Math.abs(item.days)+' 天':item.days===0?'今天到期':'剩 '+item.days+' 天'
+    } else if (item.type==='recurring') {
+      title=item.title+(item.level==='missing'?' 可能漏扣':' 可能重複扣款')
+      summary='預計 '+item.due+(item.count?' · '+item.count+' 筆相符扣款':' · 寬限期內無相符扣款')
     } else {
       title=sourceName(item.source)+' 同步需檢查'
       summary=[item.streak?'連續 '+item.streak+' 次同步失敗':'',item.failures?item.failures+' 筆解析異常':''].filter(Boolean).join(' · ')
     }
     return '<a class="alert-row" href="#'+item.route+'"><span class="transaction-icon peach">'+icon('warning',18)+'</span><span><strong>'+esc(title)+'</strong><small>'+esc(summary)+'</small></span>'+icon('arrow',16)+'</a>'
   }).join('')
-  return '<div id="active-alerts">'+(rows||blank('check','目前沒有待處理提醒','有預算、帳單或來源異常時會在這裡顯示。'))+'</div>'
+  return '<div id="active-alerts">'+(rows||blank('check','目前沒有待處理提醒','預算、帳單、來源與扣款異常會在這裡顯示。'))+'</div>'
 }
 
 function deviceControls() {
@@ -1442,7 +1524,7 @@ function deviceControls() {
 }
 
 function alertsPage() {
-  return '<section class="panel main-panel"><div class="panel-head"><div><h2>待處理提醒</h2><p>預算達 80%、帳單三天內到期或來源多次失敗時會顯示。</p></div><span class="minor-icon">'+icon('bell',18)+'</span></div>'+
+  return '<section class="panel main-panel"><div class="panel-head"><div><h2>待處理提醒</h2><p>查看預算進度、帳單到期與扣款、同步異常。</p></div><span class="minor-icon">'+icon('bell',18)+'</span></div>'+
     alertList()+deviceControls()+'</section>'
 }
 
@@ -1694,6 +1776,7 @@ document.addEventListener('click',event=>{
   if (action==='next') shiftMonth(1)
   if (action==='filter') { filter=id; batchSelection.clear(); render(); app.querySelector('[data-action="filter"][data-id="'+id+'"]')?.focus() }
   if (action==='transaction') showTransaction(id)
+  if (action==='transaction-history') showTransactionHistory(id)
   if (action==='edit-split' || action==='edit-advance') detailEditor(id,action==='edit-split'?'split':'advance')
   if (action==='add-part') {
     const form=target.closest('form')
@@ -1740,7 +1823,8 @@ document.addEventListener('click',event=>{
   if (action==='confirm-source-reset') mutate('/api/source-settings',{ id,action:'reset' },'已還原來源預設')
   if (action==='gmail-trial') openTrial()
   if (action==='new-trial') { trialRequest++; trialForm() }
-  if (action==='source-coverage') showCoverage()
+  if (action==='source-coverage') showCoverage(id || current())
+  if (action==='fill-scan-gap') fillScanGap(id)
   if (action==='auto-sync') mutate('/api/gmail-auto-sync',{ enabled:!model.autoSync },model.autoSync?'已暫停背景同步':'已啟用背景同步')
   if (action==='sync-details') showSyncDetails(id)
   if (action==='sync-replay') replayForm()

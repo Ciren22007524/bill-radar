@@ -23,6 +23,8 @@ import { scheduleInput, scheduledCashflow } from './cash-schedules.js'
 import { sourceMatch, validSourceSettings } from './source-config.js'
 import { ingestMessage, planIngest, replayInput, samplePreview, sourceDefaults, sourceInput, sourceStats, syncInterval } from './sync-workspace.js'
 import { localBackups, sourceCoverage } from './recovery.js'
+import { addScan, scanCoverage } from './sync-coverage.js'
+import { appendAudit, auditReason, transactionHistory } from './transaction-audit.js'
 
 const env = process.env
 const real = env.BILL_RADAR_MODE === 'gmail'
@@ -46,7 +48,6 @@ if (real) {
   }
 }
 const parserFor = source => adapters.get(source) || parse
-const receive = message => ingestMessage(state,message,parserFor(message.source))
 const directory = resolve(env.BILL_RADAR_DATA_DIR || './data')
 mkdirSync(directory,{ recursive:true, mode:0o700 })
 const filename = resolve(directory,real ? 'gmail.json' : 'demo.json')
@@ -63,13 +64,15 @@ const save = (record=state) => {
   renameSync(filename + '.tmp',filename)
 }
 if (!real && state.demoRevision !== 3) { seedDemo(state); save() }
+const recurringMonitorStarted=!state.recurringMonitorSince
+state.recurringMonitorSince ||= localDate()
 const interrupted=(state.syncRuns || []).filter(run=>run.status==='running')
 for (const run of interrupted) {
   run.status='interrupted'
   run.finished=new Date().toISOString()
   for (const source of run.sources.filter(item=>['waiting','running'].includes(item.state))) source.state='interrupted'
 }
-if (real || interrupted.length) save()
+if (real || interrupted.length || recurringMonitorStarted) save()
 
 let pending
 function markSyncError(source,error,started) {
@@ -92,7 +95,7 @@ function matchesSource(source,sender,subject,sources=state.sources) {
   return matches.some(item=>item.id===source.id)?'conflict':'skip'
 }
 
-function runDemoSource(source,window,stats,collect=receive,sources=state.sources,checkCandidate) {
+function runDemoSource(source,window,stats,collect,sources=state.sources,checkCandidate) {
   for (const record of Object.values(state.messages)) {
     if (record.source!==source.id || !record.id.startsWith('demo-')) continue
     const received=Date.parse(record.received)
@@ -111,6 +114,7 @@ function runDemoSource(source,window,stats,collect=receive,sources=state.sources
 }
 
 async function executeSync(run,targets,replay) {
+  const revision=scanRevision()
   let access
   let connectionError
   if (real) {
@@ -121,12 +125,16 @@ async function executeSync(run,targets,replay) {
     } catch (error) { connectionError=error }
   }
   for (const { source,stats,window } of targets) {
+    const batch={ messages:{ ...state.messages } }
+    const collect=message=>ingestMessage(batch,message,parserFor(message.source))
+    let scans=state.scans
     stats.state='running'
     if (!replay) source.attempt=run.started
     try {
       if (connectionError) throw connectionError
-      if (real) await syncSource(source,access,receive,{ window,stats,matches:(sender,subject)=>matchesSource(source,sender,subject) })
-      else runDemoSource(source,window,stats)
+      if (real) await syncSource(source,access,collect,{ window,stats,matches:(sender,subject)=>matchesSource(source,sender,subject) })
+      else runDemoSource(source,window,stats,collect)
+      scans=addScan(scans,source.id,revision,window)
       if (!replay) {
         source.lastSync=run.started
         delete source.error
@@ -139,7 +147,7 @@ async function executeSync(run,targets,replay) {
       stats.error=String(error.message || '無法完成同步').slice(0,300)
       if (!replay) markSyncError(source,error,run.started)
     }
-    save()
+    persist({ messages:batch.messages,scans },stats.added || stats.updated?(replay?'replay':'sync'):undefined)
   }
   run.status=run.sources.some(item=>item.state==='error' || item.state==='issues')?'issues':'completed'
   run.finished=new Date().toISOString()
@@ -153,6 +161,7 @@ function runSync(kind='scheduled',replay) {
   const targets=state.sources.filter(source=>source.enabled && (!replay?.source || source.id===replay.source))
     .map(source=>{
       const window=syncInterval(source,started,replay)
+      window.until=Math.min(window.until,started+1)
       if (!replay && real && state.gmailSyncSince && window.from<Date.parse(state.gmailSyncSince)) {
         window.from=Date.parse(state.gmailSyncSince)
         window.fromDay=localDate(new Date(window.from))
@@ -191,6 +200,7 @@ const gmailNeedsPreview=()=>real && state.autoSync===false && !state.gmailSyncSi
 let trial
 const trialLifetime=20*60_000
 const ruleSignature=()=>JSON.stringify(state.sources.map(({ id,enabled,senders,subjects })=>({ id,enabled,senders,subjects })))
+const scanRevision=()=>hash(ruleSignature()).toString('hex')
 function currentTrial() {
   if (trial?.expires<=Date.now()) trial=undefined
   return trial
@@ -211,10 +221,11 @@ function startTrial(input) {
   const started=new Date()
   const window=syncInterval(null,started.getTime(),replay)
   requireInput(window.until-window.from<=93*86400_000,'每次可試跑最多 93 天')
+  window.until=Math.min(window.until,started.getTime()+1)
   const sources=state.sources.slice()
   const targets=sources.filter(source=>source.enabled && (!replay.source || source.id===replay.source))
   const job={ id:randomUUID(),status:'running',started:started.toISOString(),expires:started.getTime()+trialLifetime,
-    rules:ruleSignature(),sources:targets.map(source=>sourceStats(source,window)),rows:[],changes:new Map() }
+    rules:ruleSignature(),window,sources:targets.map(source=>sourceStats(source,window)),rows:[],changes:new Map() }
   const baseline={ messages:{ ...state.messages } }
   trial=job
   void (async()=>{
@@ -285,7 +296,9 @@ function confirmTrial(input) {
   const settings=gmailNeedsPreview()?{ gmailSyncSince:job.started,autoSync:input.autoSync===true }:{}
   const run={ id:job.id,kind:'trial',started:job.started,finished:new Date().toISOString(),status:'completed',sources:job.sources }
   if (run.sources.some(source=>source.state==='issues')) run.status='issues'
-  persist({ messages,...settings,syncRuns:[run,...(state.syncRuns || [])].slice(0,40) })
+  let scans=state.scans
+  for (const source of job.sources.filter(item=>item.state==='completed')) scans=addScan(scans,source.source,scanRevision(),job.window)
+  persist({ messages,scans,...settings,syncRuns:[run,...(state.syncRuns || [])].slice(0,40) },job.changes.size?'trial':undefined)
   job.status='confirmed'
   job.changes.clear()
 }
@@ -330,8 +343,9 @@ function currentLedger(today) {
   return view
 }
 
-function persist(fields) {
+function persist(fields,reason=auditReason(fields)) {
   const next = { ...state,...fields }
+  if (reason) next.transactionAudit=appendAudit(state,next,reason)
   save(next)
   state = next
 }
@@ -398,7 +412,9 @@ function updateSubscription(input,today) {
     const fields=suggestion ? { title:suggestion.title, currency:suggestion.currency, day:suggestion.day, amount:suggestion.amount } : subscriptionInput(input)
     const duplicate=Object.entries(subscriptions).some(([id,item])=>id!==input.id && item.currency===fields.currency && item.title.normalize('NFKC').toLowerCase()===fields.title.normalize('NFKC').toLowerCase())
     requireInput(!duplicate,'這筆固定支出已在追蹤中')
-    subscriptions[input.id || 'subscription-'+randomUUID()]=fields
+    const previous=subscriptions[input.id]
+    const sameSchedule=previous && ['title','currency','day'].every(key=>previous[key]===fields[key])
+    subscriptions[input.id || 'subscription-'+randomUUID()]={ ...fields,monitorFrom:sameSchedule?(previous.monitorFrom || state.recurringMonitorSince):today }
   }
   persist({ subscriptions })
 }
@@ -713,8 +729,13 @@ function sourceViews() {
   }))
 }
 
-function alertsView(today=localDate(),view=currentLedger(today),reports=monthlyReports(view.transactions,state.budgets),sources=sourceViews()) {
-  return financeAlerts({ ...view,reports,sources,today })
+function recurringStatus(transactions,today) {
+  return recurringView(transactions,state.subscriptions,today,state.recurringMonitorSince)
+}
+
+function alertsView(today=localDate(),view=currentLedger(today),reports=monthlyReports(view.transactions,state.budgets),sources=sourceViews(),
+  subscriptions=recurringStatus(view.transactions,today).subscriptions) {
+  return financeAlerts({ ...view,reports,sources,today,subscriptions })
 }
 
 function updatePushDevice(input) {
@@ -765,6 +786,7 @@ function snapshot() {
   const view = currentLedger(today)
   const reports=monthlyReports(view.transactions,state.budgets)
   const sources=sourceViews()
+  const recurring=recurringStatus(view.transactions,today)
   const accounts=accountView(view,state,today)
   const installments=installmentsView(state.installments,today)
   const schedules=scheduledCashflow(state,view,accounts,today)
@@ -782,8 +804,8 @@ function snapshot() {
     projects:projectSummary(state.projects,view.transactions),
     accountRules:Object.entries(state.accountRules || {}).map(([id,rule])=>({ ...rule,id })),
     cashflow:cashflowView(view,accounts,installments,state.cashGoals,today,schedules),installments,
-    schedules:{ rules:schedules.schedules,occurrences:schedules.occurrences },wealth:holdingsView(state), pushKey:push?.publicKey || null, alerts:alertsView(today,view,reports,sources),
-    categoryRules:sortedRules(state.categoryRules), ...recurringView(view.transactions,state.subscriptions,today), currencies:Object.keys(zones), categories,
+    schedules:{ rules:schedules.schedules,occurrences:schedules.occurrences },wealth:holdingsView(state), pushKey:push?.publicKey || null, alerts:alertsView(today,view,reports,sources,recurring.subscriptions),
+    categoryRules:sortedRules(state.categoryRules), ...recurring, currencies:Object.keys(zones), categories,
     demo:!real, connected:!real || Boolean(state.refresh), autoSync:!real || state.autoSync!==false,
     gmailNeedsPreview:gmailNeedsPreview(),today
   }
@@ -842,9 +864,18 @@ const server = createServer(async (request,response) => {
       if (request.method === 'GET' && path === '/api/sync-history') return data(response,{ runs:state.syncRuns || [],sources:sourceViews() })
       if (request.method === 'GET' && path === '/api/gmail-trial') return data(response,{ trial:trialView() })
       if (request.method === 'GET' && path === '/api/source-coverage') {
-        const today=localDate().slice(0,7),month=url.searchParams.get('month') || today
-        requireInput(monthPattern.test(month) && month<=today,'請選擇有效的月份')
-        return data(response,sourceCoverage(state,ledger(state).bills,month))
+        const today=localDate(),month=url.searchParams.get('month') || today.slice(0,7)
+        requireInput(monthPattern.test(month) && month<=today.slice(0,7),'請選擇有效的月份')
+        const view=sourceCoverage(state,ledger(state).bills,month)
+        const revision=scanRevision()
+        for (const source of view.sources) source.scan=scanCoverage(state.scans,source.source,revision,month,today)
+        return data(response,view)
+      }
+      if (request.method === 'GET' && path === '/api/transaction-history') {
+        const id=url.searchParams.get('id')
+        const entry=ledger(state).transactions.find(row=>row.id===id)
+        requireInput(entry,'找不到交易')
+        return data(response,{ events:transactionHistory(state,entry) })
       }
       if (request.method === 'GET' && path === '/api/backups') return data(response,{ versions:backups.list() })
       if (request.method === 'GET' && path === '/api/backup-version') {
@@ -947,7 +978,7 @@ const server = createServer(async (request,response) => {
         if (input.id!==undefined || input.revision!==undefined) {
           requireInput(input.revision===revision,'帳務或備份內容已變更，請重新預覽')
         }
-        persist({ ...combined,sources:configuredSources(combined.sourceSettings) })
+        persist({ ...combined,sources:configuredSources(combined.sourceSettings) },'restore')
         return data(response,{ ...snapshot(), restore:{ added,retained } })
       } else if (path === '/api/transaction') {
         updateTransaction(input,localDate())
@@ -1009,18 +1040,19 @@ const server = createServer(async (request,response) => {
         requireInput(state.sources.some(item=>item.enabled),'請先啟用至少一個同步來源')
         await runSync('manual')
       } else if (path === '/api/retry') {
+        if (pending) return data(response,{ error:'請等目前同步完成，再重新處理通知' },409)
         const record = state.messages[input.id]
         if (!record || !(record.status === 'error' || record.retryError)) return data(response,{ error:'找不到待重試的通知' },404)
-        receive(record)
-        save()
+        const batch={ messages:{ ...state.messages } }
+        const outcome=ingestMessage(batch,record,parserFor(record.source))
+        persist(batch,outcome==='updated'?'retry':undefined)
       } else if (path === '/api/review') {
         const item = ledger(state).review.find(candidate => candidate.type === input.type && candidate.entry.id === input.id)
         if (!item) return data(response,{ error:'這筆資料已處理，請重新整理' },409)
-        if (item.type === 'classification' && ['income','transfer'].includes(input.choice)) state.classifications[item.entry.id] = input.choice
-        else if (item.type === 'statement' && (input.choice === 'add' || item.options.some(option => option.id === input.choice))) state.statementDecisions[item.entry.id] = input.choice
-        else if (item.type === 'duplicate' && ['merge','separate'].includes(input.choice) && item.options.some(option => option.id === input.other)) state.decisions[[item.entry.id,input.other].sort().join('|')] = input.choice
+        if (item.type === 'classification' && ['income','transfer'].includes(input.choice)) persist({ classifications:{ ...state.classifications,[item.entry.id]:input.choice } },'review')
+        else if (item.type === 'statement' && (input.choice === 'add' || item.options.some(option => option.id === input.choice))) persist({ statementDecisions:{ ...state.statementDecisions,[item.entry.id]:input.choice } },'review')
+        else if (item.type === 'duplicate' && ['merge','separate'].includes(input.choice) && item.options.some(option => option.id === input.other)) persist({ decisions:{ ...state.decisions,[[item.entry.id,input.other].sort().join('|')]:input.choice } },'review')
         else return data(response,{ error:'核對選項無效' },400)
-        save()
       } else if (path === '/api/logout' && real) {
         delete state.session
         save()

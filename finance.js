@@ -157,18 +157,28 @@ export function recurringSuggestions(transactions,today) {
   return suggestions.sort((a,b)=>a.title.localeCompare(b.title,'zh-Hant'))
 }
 
-export function recurringView(transactions,tracked,today) {
+export function recurringView(transactions,tracked,today,monitorSince=today) {
   const suggestions=recurringSuggestions(transactions,today)
   const current=today.slice(0,7)
   const subscriptions=Object.entries(tracked || {}).map(([id,record])=>{
     const title=normalizedMerchant(record.title)
-    const recent=transactions.filter(row=>row.kind==='expense' && !row.flagged && row.currency===record.currency && normalizedMerchant(row.title)===title && row.day<=today)
+    const candidates=transactions.filter(row=>row.kind==='expense' && row.currency===record.currency && normalizedMerchant(row.title)===title && row.day<=today)
+    const recent=candidates.filter(row=>!row.flagged)
     const latest=recent[0]
     const previous=latest && recent.find(row=>row.day.slice(0,7)<latest.day.slice(0,7))
     const thisMonth=monthlyDate(current,record.day)
     const next=thisMonth>=today && !recent.some(row=>row.day.startsWith(current)) ? thisMonth : monthlyDate(monthShift(current,1),record.day)
     const change=latest ? latest.amount-(previous?.amount ?? record.amount) : 0
-    return { id,...record,next,latest,previousAmount:previous?.amount,change }
+    const anomalies=[current,monthShift(current,-1)].flatMap(period=>{
+      const due=monthlyDate(period,record.day)
+      if (due<(record.monitorFrom || monitorSince) || due>today) return []
+      const matches=candidates.filter(row=>Math.abs(dayDistance(due,row.day))<=3)
+      const confirmed=matches.filter(row=>!row.flagged)
+      if (confirmed.length>1) return [{ period,due,level:'multiple',transactions:confirmed.map(({ id,day,amount })=>({ id,day,amount })) }]
+      if (!matches.length && dayDistance(due,today)>3) return [{ period,due,level:'missing',transactions:[] }]
+      return []
+    })
+    return { id,...record,next,latest,previousAmount:previous?.amount,change,anomalies }
   }).sort((a,b)=>a.next.localeCompare(b.next) || a.title.localeCompare(b.title,'zh-Hant'))
   return { subscriptions,suggestions:suggestions.filter(suggestion=>!subscriptions.some(item=>normalizedMerchant(item.title)+'/'+item.currency===suggestion.key)) }
 }
@@ -397,7 +407,8 @@ function validatesBackup(section,key,value,sourceIds) {
       object(value) && (value.status==='open' || (value.status==='paid' && validDay(value.date)))
   }
   if (section==='subscriptions') return subscriptionPattern.test(key) && object(value) && typeof value.title==='string' &&
-    validTitle(value.title) && validAmount(value.amount) && inCurrency(value.currency) && Number.isInteger(value.day) && value.day>=1 && value.day<=31
+    validTitle(value.title) && validAmount(value.amount) && inCurrency(value.currency) && Number.isInteger(value.day) && value.day>=1 && value.day<=31 &&
+    (!Object.hasOwn(value,'monitorFrom') || validDay(value.monitorFrom))
   return false
 }
 

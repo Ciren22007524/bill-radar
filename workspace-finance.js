@@ -192,9 +192,9 @@ export function installmentsView(items = {},today) {
   return { plans, forecast }
 }
 
-export const alertTypes = ['budget','bill','sync']
+export const alertTypes = ['budget','bill','sync','recurring']
 
-export function financeAlerts({ reports,bills,sources,today }) {
+export function financeAlerts({ reports,bills,sources,today,subscriptions=[] }) {
   const alerts=[]
   for (const [key,report] of Object.entries(reports)) {
     if (!key.startsWith(today.slice(0,7)+'/')) continue
@@ -218,6 +218,12 @@ export function financeAlerts({ reports,bills,sources,today }) {
     if ((source.errorStreak || 0)<2 && source.failures.length<2) continue
     alerts.push({ id:'sync/'+source.id+'/'+(source.issueSince || '')+'/'+(source.error?'connection':'parse'),type:'sync',
       source:source.id,streak:source.errorStreak || 0,failures:source.failures.length,route:'sources' })
+  }
+  for (const item of subscriptions) {
+    for (const anomaly of item.anomalies) {
+      alerts.push({ id:'recurring/'+item.id+'/'+anomaly.period+'/'+anomaly.level,type:'recurring',level:anomaly.level,
+        title:item.title,due:anomaly.due,count:anomaly.transactions.length,route:'recurring' })
+    }
   }
   return alerts
 }
