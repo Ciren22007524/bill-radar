@@ -44,7 +44,7 @@ const app = document.querySelector('#app')
 const dialog = document.querySelector('#dialog')
 let advancedSearch, csvPreview, csvFile, deviceEnabled=false
 let model, month, currency = 'TWD', filter = 'all', search = '', busy = false, toastTimeout, focusReturn
-const secondaryPages = [['alerts','通知中心'],['installments','分期付款預測'],['accounts','帳戶餘額'],['closing','月底結帳'],['cashflow','現金流與目標'],['balance-checks','帳戶餘額核對'],['annual','年度報表'],['advances','代墊還款'],['projects','專案與標籤']]
+const secondaryPages = [['alerts','通知中心'],['installments','分期付款預測'],['accounts','帳戶餘額'],['closing','月底結帳'],['cashflow','現金流與目標'],['balance-checks','帳戶餘額核對'],['annual','年度報表'],['advances','代墊還款'],['projects','專案與標籤'],['wealth','資產負債與淨值'],['exchange-report','年度匯率換算'],['schedules','週期現金流']]
 const page = () => [...nav,...secondaryPages].find(([id]) => location.hash === '#' + id)?.[0] || 'overview'
 const current = () => model.today.slice(0,7)
 const isLocalTransaction = entry => ['manual','csv'].includes(entry.source)
@@ -68,7 +68,7 @@ const problemCount = () => model.review.length + model.sources.reduce((sum,sourc
 function header() {
   const active = page()
   const [,title] = [...nav,...secondaryPages].find(([id]) => id===active)
-  const description = { overview:'掌握每月收支、帳單與同步狀態。', transactions:'查詢交易明細與來源通知。', bills:'查看繳款進度、到期提醒與帳單對帳明細。', recurring:'追蹤訂閱、固定扣款和最近一次金額變動。', reports:'查看各分類預算與近六個月收支。', sources:'查看信箱連線、涵蓋範圍與待核對項目。', alerts:'查看預算、帳單到期與來源異常提醒。', installments:'查看每期金額、剩餘期數與未來六個月應計金額。', accounts:'設定期初餘額、歸戶交易與配對轉帳。', closing:'核對各月的帳務問題與結帳進度。', cashflow:'查看未來 90 天的已知收付及儲蓄進度。', 'balance-checks':'比較實際餘額和帳簿估算，追查未歸戶交易。', annual:'比較全年逐月收支與分類支出。', advances:'查看自己負擔、已收與待收金額。', projects:'跨月彙整旅遊、搬家或其他活動的交易。' }[active]
+  const description = { overview:'掌握每月收支、帳單與同步狀態。', transactions:'查詢交易明細與來源通知。', bills:'查看繳款進度、到期提醒與帳單對帳明細。', recurring:'追蹤訂閱、固定扣款和最近一次金額變動。', reports:'查看各分類預算與近六個月收支。', sources:'查看信箱連線、涵蓋範圍與待核對項目。', alerts:'查看預算、帳單到期與來源異常提醒。', installments:'查看每期金額、剩餘期數與未來六個月應計金額。', accounts:'設定期初餘額、歸戶交易與配對轉帳。', closing:'核對各月的帳務問題與結帳進度。', cashflow:'查看未來 90 天的已知收付及儲蓄進度。', 'balance-checks':'比較實際餘額和帳簿估算，追查未歸戶交易。', annual:'比較全年逐月收支與分類支出。', advances:'查看自己負擔、已收與待收金額。', projects:'跨月彙整旅遊、搬家或其他活動的交易。', wealth:'比較帳戶、手動估值、待繳帳單與歷史淨值。', 'exchange-report':'依交易日匯率統一檢視年度收支。', schedules:'將每月收入與固定扣款納入現金流預估。' }[active]
   return '<header class="page-header"><div><div class="eyebrow"><span></span><span class="desktop-eyebrow">個人財務</span><span class="mobile-eyebrow">帳單雷達</span></div><h1>'+title+'</h1><p>'+description+'</p></div><div class="header-actions">'+
     (['overview','reports','closing'].includes(active) || (active==='transactions' && !advancedSearch) ? monthControls() : '')+
     (active==='transactions'?actionButton('new-transaction','補登交易','',true):active==='recurring'?actionButton('new-subscription','新增固定支出','',true):'')+
@@ -148,7 +148,7 @@ function statuses() {
 }
 function overview() {
   const summary = monthSummary()
-  return hero(summary)+'<div class="overview-tools">'+link('accounts','帳戶餘額')+link('closing','月底結帳')+link('cashflow','現金流與目標')+link('advances','代墊還款')+link('projects','專案與標籤')+'</div><div class="content-grid">'+spending(summary)+upcoming()+recent()+statuses()+'</div>'
+  return hero(summary)+'<div class="overview-tools">'+link('accounts','帳戶餘額')+link('closing','月底結帳')+link('cashflow','現金流與目標')+link('advances','代墊還款')+link('projects','專案與標籤')+link('wealth','資產負債與淨值')+'</div><div class="content-grid">'+spending(summary)+upcoming()+recent()+statuses()+'</div>'
 }
 const batchSelection=new Set()
 let batchMode=false
@@ -264,7 +264,7 @@ function annualPage() {
     '<span class="budget-body"><strong>'+label+'</strong><span class="budget-rail" aria-hidden="true"><i style="--progress:'+
     (positive?Math.max(0,amount)/positive*100:0)+'%;--budget-color:'+color+'"></i></span></span><strong>'+fullMoney(amount)+'</strong></div>').join('')
   return '<div class="annual-layout"><section class="panel main-panel annual-summary"><div class="panel-head"><div><h2>'+year+' 年收支</h2><p>'+totals.count+' 筆收支紀錄 · '+currency+'</p></div>'+
-    '<a class="button" href="/api/annual.csv?year='+year+'&amp;currency='+currency+'" download>下載年度 CSV</a></div>'+
+    '<div class="section-actions">'+link('exchange-report','多幣別換算')+'<a class="button" href="/api/annual.csv?year='+year+'&amp;currency='+currency+'" download>下載年度 CSV</a></div></div>'+
     '<div class="section-actions annual-pickers"><label><span>年度</span><select id="annual-year" class="button" aria-label="年度">'+renderOptions(years.map(item=>[item,item+' 年']),year)+'</select></label>'+
     '<label><span>幣別</span><select id="annual-currency" class="button" aria-label="幣別">'+renderOptions(model.currencies.map(item=>[item,item]),currency)+'</select></label></div>'+
     '<dl class="trend-metrics">'+labels.map(([field,label])=>'<div><dt>'+label+'</dt><dd>'+fullMoney(totals[field])+'</dd></div>').join('')+'</dl></section>'+
@@ -361,7 +361,7 @@ function render(focus = '') {
     return
   }
   if (!model) return
-  const main = { overview, transactions:transactionPage, bills:billsPage, recurring:recurringPage, reports:reportsPage, sources:sourcesPage, alerts:alertsPage, installments:installmentsPage, accounts:accountsPage, closing:closingPage, cashflow:cashflowPage, 'balance-checks':balanceChecksPage, annual:annualPage, advances:advancesPage, projects:projectsPage }[page()]()
+  const main = { overview, transactions:transactionPage, bills:billsPage, recurring:recurringPage, reports:reportsPage, sources:sourcesPage, alerts:alertsPage, installments:installmentsPage, accounts:accountsPage, closing:closingPage, cashflow:cashflowPage, 'balance-checks':balanceChecksPage, annual:annualPage, advances:advancesPage, projects:projectsPage,wealth:wealthPage,'exchange-report':exchangePage,schedules:schedulesPage }[page()]()
   app.innerHTML = navigation()+'<main id="main" class="workspace">'+header()+main+'</main>'
   if (focus) document.getElementById(focus)?.focus()
 }
@@ -766,9 +766,233 @@ function closingPage() {
     (record?.closedAt?actionButton('reopen-month','取消確認'):'')+submitLabel(record?.closedAt?'重新確認本月':'確認本月結帳')+'</div></form></section>'
 }
 
+let wealthDay,fxYear
+let planningBase='TWD'
+let planningResult,planningError,planningRoute,planningVersion=0
+const reportsYears = () => [...new Set([model.today.slice(0,4),...Object.keys(model.reports).map(key=>key.slice(0,4))])].sort().reverse()
+const currencyOptions = () => model.currencies.map(code=>[code,code])
+const quoteLabel = quote => quote.day+' · 1 '+quote.from+' = '+quote.rate+' '+quote.to+(quote.inverse?'（反向換算）':'')
+
+function valueMetrics(items,code) {
+  return '<dl class="trend-metrics planning-metrics">'+items.map(([label,value])=>'<div><dt>'+label+'</dt><dd>'+
+    (value===null?'—':fullMoney(value,code))+'</dd></div>').join('')+'</dl>'
+}
+
+function wealthBody(view,saved=false) {
+  if (!view) return '<p class="coverage-note">正在載入估值…</p>'
+  const labels={ account:'帳戶估算',card:'最新未繳帳單',asset:'登記資產',liability:'登記負債' }
+  const totals=view.totals
+  const notice=view.overflow?'換算金額超出支援範圍。':view.missing.length?'部分金額無法換算（'+view.missing.join('、')+'）。補上估值日或更早的匯率後才能加總。':''
+  const originals=Object.entries(view.original).map(([code,amount])=>'<div><dt>'+code+'</dt><dd>原幣淨值 '+fullMoney(amount,code)+'</dd></div>').join('')
+  return valueMetrics([['資產總額',totals?.assets??null],['負債總額',totals?.liabilities??null],['估算淨值',totals?.net??null]],view.base)+
+    (notice?'<p class="issue-message">'+esc(notice)+'</p>':'')+
+    (originals?'<dl class="search-totals">'+originals+'</dl>':'')+
+    (view.rows.length?'<div class="value-rows">'+view.rows.map(row=>'<div class="statement-row value-row"><span><strong>'+esc(row.name)+'</strong><small>'+
+      labels[row.type]+' · '+row.day+(row.quote?' · '+esc(quoteLabel(row.quote)):'')+'</small></span>'+
+      '<span class="fixed-amount"><strong>'+fullMoney(row.amount,row.currency)+'</strong><small>'+
+      (row.converted===null?'待換算':row.currency===view.base?'':fullMoney(row.converted,view.base))+'</small></span></div>').join('')+'</div>':
+      blank('wallet','尚無估值項目','建立帳戶或手動登記資產負債後會在這裡顯示。'))+
+    (!saved && view.rows.length && !view.overflow?'<div class="dialog-actions">'+actionButton('save-net-worth','儲存淨值快照','',true)+'</div>':'')
+}
+
+function holdingPanel() {
+  const rows=model.wealth.holdings.map(item=>'<button class="fixed-row" type="button" data-action="edit-holding" data-id="'+esc(item.id)+'">'+
+    '<span class="transaction-icon '+(item.kind==='asset'?'mint':'peach')+'">'+icon('wallet',18)+'</span><span><strong>'+esc(item.name)+'</strong><small>'+
+    (item.kind==='asset'?'資產':'負債')+' · '+item.values[0].day+'</small></span><span class="fixed-amount"><strong>'+
+    fullMoney(item.values[0].amount,item.currency)+'</strong></span>'+icon('right',16)+'</button>').join('')
+  return '<section class="panel main-panel"><div class="panel-head"><div><h2>手動資產與負債</h2><p>登記投資市值、貸款剩餘本金或其他估值。</p></div>'+
+    actionButton('new-holding','新增項目','',true)+'</div>'+(rows||blank('wallet','尚無手動登記項目','新增項目後可保留多個日期的估值。'))+'</section>'
+}
+
+function snapshotsPanel() {
+  const previous=new Map()
+  const changes=new Map()
+  for (const row of [...model.wealth.snapshots].reverse()) {
+    if (!row.totals) continue
+    if (previous.has(row.base)) changes.set(row.id,row.totals.net-previous.get(row.base))
+    previous.set(row.base,row.totals.net)
+  }
+  const rows=model.wealth.snapshots.map(item=>{
+    const change=changes.get(item.id)
+    return '<button class="fixed-row" type="button" data-action="view-net-worth" data-id="'+esc(item.id)+'">'+
+      '<span class="transaction-icon lilac">'+icon('chart',18)+'</span><span><strong>'+item.day+' · '+item.base+'</strong><small>'+
+      item.count+' 筆估值'+(change===undefined?'':' · 較上筆 '+(change>0?'+':'')+fullMoney(change,item.base))+'</small></span>'+
+      '<span class="fixed-amount"><strong>'+(item.totals?fullMoney(item.totals.net,item.base):'換算未完成')+'</strong></span>'+icon('right',16)+'</button>'
+  }).join('')
+  return '<section class="panel main-panel"><div class="panel-head"><div><h2>歷史淨值快照</h2><p>快照保留當時的估值與匯率。同基準幣別可比較變動。</p></div></div>'+
+    (rows||blank('chart','尚無淨值快照','選擇估值日期後即可儲存。'))+'</section>'
+}
+
+function ratesPanel() {
+  const rows=model.wealth.rates.map(item=>'<button class="fixed-row" type="button" data-action="edit-rate" data-id="'+esc(item.id)+'">'+
+    '<span class="transaction-icon lilac">'+icon('transactions',18)+'</span><span><strong>1 '+item.from+' = '+esc(item.rate)+' '+item.to+'</strong><small>'+item.day+
+    '</small></span><span></span>'+icon('right',16)+'</button>').join('')
+  return '<section class="panel main-panel"><div class="panel-head"><div><h2>手動匯率</h2><p>依估值日或交易日，使用當日或更早的最近匯率。</p></div>'+
+    actionButton('new-rate','新增匯率','',true)+'</div>'+(rows||blank('transactions','尚無匯率紀錄','可新增外幣折算，例如 1 USD 換算 32.5 TWD。'))+'</section>'
+}
+
+function planningOutput() {
+  let content
+  const route=page()
+  const result=planningRoute===route?planningResult:null
+  if (planningRoute===route && planningError) content='<p class="issue-message">'+esc(planningError)+'</p>'
+  else if (route==='wealth') content=wealthBody(result)
+  else content=exchangeBody(result)
+  return '<div id="planning-output" aria-live="polite">'+content+'</div>'
+}
+
+function wealthPage() {
+  const day=wealthDay || model.today
+  return '<div class="sources-page"><section class="panel main-panel data-panel"><div class="panel-head"><div><h2>淨值估算</h2><p>結合已歸戶帳簿、手動估值及每張卡的最新待繳帳單。</p></div>'+
+    link('exchange-report','換算年度收支')+'</div>'+
+    '<div class="section-actions planning-pickers"><label><span>估值日期</span><input class="button" type="date" id="wealth-day" aria-label="估值日期" max="'+model.today+'" value="'+esc(day)+'"></label>'+
+    planningBasePicker()+'</div>'+planningOutput()+'</section>'+holdingPanel()+ratesPanel()+snapshotsPanel()+'</div>'
+}
+
+const planningBasePicker = () => '<label><span>基準幣別</span><select id="planning-base" class="button" aria-label="基準幣別">'+
+  renderOptions(currencyOptions(),planningBase)+'</select></label>'
+
+function exchangeBody(report) {
+  if (!report) return '<p class="coverage-note">正在載入年度換算…</p>'
+  const totals=report.totals
+  const incomplete=Boolean(totals.missing || totals.overflow)
+  const notice=incomplete?'<p class="issue-message">有 '+totals.missing+' 筆未能換算'+(totals.overflow?'，部分合計超出支援範圍':'')+
+    '。受影響月份與年度總額暫不加總。</p>':''
+  const original=Object.entries(report.originals).map(([code,row])=>'<div><dt>'+code+'</dt><dd>原幣收入 '+fullMoney(row.income,code)+' · 淨支出 '+fullMoney(row.expense,code)+'</dd></div>').join('')
+  const rows=report.months.map(row=>'<tr><th scope="row">'+Number(row.month.slice(5))+' 月</th>'+
+    ((row.missing || row.overflow)?'<td colspan="3">換算未完成'+(row.missing?'（'+row.missing+' 筆）':'')+'</td>':
+    [row.income,row.expense,row.net].map(amount=>'<td>'+(row.count?fullMoney(amount,report.base):'—')+'</td>').join(''))+'</tr>').join('')
+  const details=report.details.map(row=>'<button type="button" class="statement-row value-row exchange-row" data-action="transaction" data-id="'+esc(row.id)+'">'+
+    '<span><strong>'+esc(row.title)+'</strong><small>'+row.day+' · '+(row.basis==='income'?'收入':'淨支出')+(row.quote?' · '+esc(quoteLabel(row.quote)):'')+'</small></span>'+
+    '<span class="fixed-amount"><strong>'+fullMoney(row.amount,row.currency)+'</strong><small>'+
+    (row.converted===null?'待換算':fullMoney(row.converted,report.base))+'</small></span></button>').join('')
+  const quotes=report.quotes.map(quote=>'<div class="statement-row value-row"><strong>'+esc(quoteLabel(quote))+'</strong><small>'+quote.count+' 筆使用</small></div>').join('')
+  return valueMetrics([['收入',incomplete?null:totals.income],['淨支出',incomplete?null:totals.expense],['結餘',incomplete?null:totals.net]],report.base)+notice+
+    '<dl class="search-totals">'+original+'</dl><table class="annual-table"><thead><tr><th scope="col">月份</th><th scope="col">收入</th><th scope="col">淨支出</th><th scope="col">結餘</th></tr></thead>'+
+    '<tbody>'+rows+'</tbody></table>'+
+    (quotes?'<h3 class="sub-section-heading">使用的匯率</h3>'+quotes:'')+
+    (details?'<details class="exchange-details"><summary>逐筆外幣換算</summary><div>'+details+'</div></details>':'')+
+    (report.missing.length?'<h3 class="sub-section-heading">未換算的紀錄</h3>'+report.missing.map(row=>'<div class="statement-row value-row"><strong>'+
+      row.day+' · '+row.currency+'</strong><small>'+row.count+' 筆</small></div>').join(''):'')
+}
+
+function exchangePage() {
+  return '<section class="panel main-panel"><div class="panel-head"><div><h2>年度多幣別換算</h2><p>原幣金額按交易日換算，保留每筆所採用的匯率日期。</p></div>'+
+    link('wealth','管理匯率')+'</div><div class="section-actions planning-pickers"><label><span>年度</span><select id="fx-year" aria-label="換算年度" class="button">'+
+    renderOptions(reportsYears().map(item=>[item,item+' 年']),fxYear||model.today.slice(0,4))+'</select></label>'+planningBasePicker()+'</div>'+planningOutput()+'</section>'
+}
+
+async function refreshPlanning() {
+  const route=page()
+  if (!model || model.login || !['wealth','exchange-report'].includes(route)) return
+  const version=++planningVersion
+  planningRoute=route
+  planningResult=null
+  planningError=''
+  const update=()=>{ const output=document.querySelector('#planning-output'); if (output) output.outerHTML=planningOutput() }
+  update()
+  const params=new URLSearchParams({ base:planningBase, ...(route==='wealth'?{ day:wealthDay||model.today }:{ year:fxYear||model.today.slice(0,4) }) })
+  try {
+    const response=await api((route==='wealth'?'/api/net-worth':'/api/exchange-report')+'?'+params)
+    if (page()!==route || version!==planningVersion) return
+    if (response.login) { model=response; render(); return }
+    planningResult=response
+  } catch (error) {
+    if (page()!==route || version!==planningVersion) return
+    planningError=error.message
+  }
+  update()
+}
+
+function holdingForm(id='') {
+  const item=model.wealth.holdings.find(row=>row.id===id)
+  if (id && !item) return
+  const latest=item?.values[0]
+  const code=item?.currency || planningBase
+  dialogContent(item?'更新估值':'新增資產或負債','<form class="editor" data-form="holding" data-id="'+esc(id)+'"><div class="editor-grid">'+
+    formInput('name','項目名稱',item?.name||'','maxlength="100" required')+
+    (item?'<input type="hidden" name="kind" value="'+item.kind+'"><input type="hidden" name="currency" value="'+item.currency+'"><p>'+
+      (item.kind==='asset'?'資產':'負債')+' · '+item.currency+'</p>':
+      selection('kind','種類',[['asset','資產'],['liability','負債']],'asset')+selection('currency','幣別',currencyOptions(),code))+
+    formInput('day','估值日期',model.today,'type="date" max="'+model.today+'" required')+
+    formInput('amount','估值金額',fieldMoney(latest?.amount,code),moneyInputAttrs)+'</div>'+
+    '<p>同日估值會更新，其他日期的估值會保留。</p>'+
+    (item && item.values.length?'<details><summary>歷史估值</summary>'+kv(item.values.map(value=>[value.day,fullMoney(value.amount,code)]))+'</details>':'')+
+    '<div class="dialog-actions">'+(item?actionButton('delete-holding','移除項目',id):'')+submitLabel('儲存估值')+'</div></form>')
+}
+
+function rateForm(id='') {
+  const item=model.wealth.rates.find(row=>row.id===id)
+  if (id && !item) return
+  dialogContent(item?'編輯匯率':'新增手動匯率','<form class="editor" data-form="exchange-rate" data-id="'+esc(id)+'"><div class="editor-grid">'+
+    selection('from','來源幣別',currencyOptions(),item?.from||(planningBase==='USD'?'TWD':'USD'))+
+    selection('to','換算幣別',currencyOptions(),item?.to||planningBase)+
+    formInput('day','匯率日期',item?.day||model.today,'type="date" max="'+model.today+'" required')+
+    formInput('rate','1 單位來源幣別可換多少',item?.rate||'',moneyInputAttrs)+'</div>'+
+    '<p>例如 1 USD = 32.5 TWD，輸入 32.5。新增同日同方向匯率會更新原紀錄。</p>'+
+    '<div class="dialog-actions">'+(item?actionButton('delete-rate','移除匯率',id):'')+submitLabel('儲存匯率')+'</div></form>')
+}
+
+async function showNetWorth(id) {
+  dialogContent('淨值快照','<p>正在載入估值…</p>')
+  const heading=dialog.querySelector('h2')
+  try {
+    const view=await api('/api/net-worth?id='+encodeURIComponent(id))
+    if (!dialog.open || !heading.isConnected) return
+    if (view.login) { model=view; dialog.close(); render(); return }
+    dialogContent(view.day+' · '+view.base+' 淨值快照',wealthBody(view,true)+
+      '<div class="dialog-actions">'+actionButton('delete-net-worth','移除快照',id)+'</div>')
+  } catch (error) { notify(error.message) }
+}
+
+function schedulesPage() {
+  const { rules,occurrences }=model.schedules
+  const entries=rules.map(rule=>'<button class="fixed-row" type="button" data-action="edit-schedule" data-id="'+esc(rule.id)+'">'+
+    '<span class="transaction-icon '+(rule.kind==='income'?'mint':'lilac')+'">'+icon('calendar',18)+'</span><span><strong>'+esc(rule.name)+'</strong><small>'+
+    esc(accountName(rule.account))+' · 每月 '+rule.day+' 日 · '+esc(rule.start)+(rule.end?' 至 '+esc(rule.end):' 起')+'</small></span><span class="fixed-amount"><strong>'+
+    (rule.currency?fullMoney(rule.amount,rule.currency):'帳戶已移除')+'</strong><small>'+(rule.kind==='income'?'入帳':'扣款')+'</small></span>'+icon('right',16)+'</button>').join('')
+  const rows=occurrences.map(row=>{
+    const rule=rules.find(item=>item.id===row.schedule)
+    const status=row.linked?'已確認':row.stale?'配對待檢查':row.possible.length?'有 '+row.possible.length+' 筆候選':row.day<model.today?'未配對':'待發生'
+    return '<div class="statement-row pairing-row"><span><strong>'+esc(rule?.name || '')+'</strong><small>'+row.day+' · '+status+'</small></span>'+
+      '<strong>'+fullMoney(row.amount,row.currency)+'</strong>'+
+      (row.linked?actionButton('view-schedule-link','查看配對',row.id):row.stale?actionButton('unlink-schedule','解除配對',row.id):row.possible.length?actionButton('link-schedule','確認實際交易',row.id):'')+'</div>'
+  }).join('')
+  return '<div class="sources-page"><section class="panel main-panel"><div class="panel-head"><div><h2>每月排程</h2><p>依帳戶幣別排定薪資、房租或其他固定收付。</p></div>'+
+    (model.accounts.accounts.length?actionButton('new-schedule','新增排程','',true):link('accounts','先建立帳戶'))+'</div>'+
+    (entries||blank('calendar','尚無週期排程','新增後會列入現金流預估。'))+'</section>'+
+    '<section class="panel main-panel"><div class="panel-head"><div><h2>近期排程與配對</h2><p>確認配對後，該期預估會移除，實際交易仍保留。</p></div>'+
+    link('cashflow','90 天預估')+'</div>'+(rows||blank('check','沒有近期排程','近期到期的項目會在這裡顯示。'))+'</section></div>'
+}
+
+function scheduleForm(id='') {
+  const rule=model.schedules.rules.find(item=>item.id===id)
+  if (id && !rule) return
+  dialogContent(rule?'編輯週期排程':'新增週期排程','<form class="editor" data-form="cash-schedule" data-id="'+esc(id)+'"><div class="editor-grid">'+
+    formInput('name','排程名稱',rule?.name||'','maxlength="100" required')+
+    selection('account','排程帳戶',model.accounts.accounts.map(item=>[item.id,item.name+' · '+item.currency]),rule?.account||model.accounts.accounts[0]?.id)+
+    selection('kind','收付方向',[['income','入帳'],['expense','扣款']],rule?.kind||'expense')+
+    formInput('day','每月日期',rule?.day||'','type="number" min="1" max="31" required')+
+    formInput('amount','每月金額',fieldMoney(rule?.amount,rule?.currency||currency),moneyInputAttrs)+
+    formInput('start','起始月份',rule?.start||current(),'type="month" required')+
+    formInput('end','結束月份（選填）',rule?.end||'','type="month"')+'</div>'+
+    '<p>遇到較短月份會使用最後一天。候選交易須已歸至同一帳戶，日期相隔最多 7 天且金額相同。</p>'+
+    '<div class="dialog-actions">'+(rule?actionButton('delete-schedule','移除排程',id):'')+submitLabel('儲存排程')+'</div></form>')
+}
+
+function scheduleLinkForm(id) {
+  const row=model.schedules.occurrences.find(item=>item.id===id)
+  if (!row?.possible.length) return
+  const candidates=row.possible.map(id=>model.transactions.find(item=>item.id===id)).filter(Boolean)
+  dialogContent('確認排程配對','<p>'+row.day+' · '+fullMoney(row.amount,row.currency)+'</p>'+
+    '<form class="editor" data-form="cash-schedule-link" data-id="'+esc(id)+'">'+
+    selection('entry','實際交易',candidates.map(item=>[item.id,item.day+' · '+item.title+' · '+fullMoney(item.amount,item.currency)]),candidates[0]?.id)+
+    '<div class="dialog-actions">'+submitLabel('確認配對')+'</div></form>')
+}
+
 function cashflowPage() {
   const cash=model.cashflow
-  const labels={ income:'預計入帳',bill:'待繳帳單',installment:'預估分期' }
+  const labels={ income:'預計入帳',bill:'待繳帳單',installment:'預估分期','scheduled-expense':'週期扣款' }
   const totals=Object.entries(cash.opening).map(([code,value])=>'<div class="forecast-row"><strong>'+code+'</strong><span><small>已建帳戶估算餘額 '+fullMoney(value,code)+
     '</small>'+(cash.beforeIncome[code]?'<small>'+asDate(cash.beforeIncome[code].day)+' 入帳前預估 '+fullMoney(cash.beforeIncome[code].balance,code)+'</small>':'')+
     '<strong>90 天後預估 '+fullMoney(cash.balances[code],code)+'</strong></span></div>').join('')
@@ -779,8 +1003,8 @@ function cashflowPage() {
     '</small><span class="budget-rail" aria-hidden="true"><i style="--progress:'+Math.min(100,goal.saved/goal.target*100)+'%;--budget-color:#7156e9"></i></span></span>'+
     '<small>'+(goal.remaining?'剩 '+fullMoney(goal.remaining,goal.currency):'已達標')+'</small></button>').join('')
   return '<div class="sources-page"><section class="panel main-panel"><div class="panel-head"><div><h2>90 天現金流預估</h2><p>'+asDate(cash.today)+' 至 '+asDate(cash.until)+'</p></div>'+
-    link('accounts','查看帳戶')+'</div>'+totals+(timeline||blank('chart','沒有已知的到期事件','可在帳戶填寫下次入帳，或新增分期排程。'))+
-    '<p class="coverage-note">僅估算已歸戶餘額、已設定入帳、每張卡最新一期待繳帳單及未重疊的分期。無卡片截止日可參考的分期預估為次月 20 日。</p>'+
+    '<div class="section-actions">'+link('accounts','查看帳戶')+link('schedules','週期排程')+'</div></div>'+totals+(timeline||blank('chart','沒有已知的到期事件','可在帳戶填寫下次入帳，或新增分期排程。'))+
+    '<p class="coverage-note">僅估算已歸戶餘額、已設定入帳、週期收付、每張卡最新一期待繳帳單及未重疊的分期。無卡片截止日可參考的分期預估為次月 20 日。</p>'+
     (cash.omitted?'<p class="coverage-note">'+cash.omitted+' 期分期可能已在帳單內，先從預估排除。</p>':'')+'</section>'+
     '<section class="panel main-panel"><div class="panel-head"><div><h2>儲蓄目標</h2><p>手動更新已存金額以追蹤進度。</p></div>'+
     actionButton('new-goal','新增目標','',true)+'</div>'+(goals||blank('wallet','尚無儲蓄目標','設定目標金額與預計達成日。'))+'</section></div>'
@@ -1161,6 +1385,7 @@ async function mutate(path,payload,success) {
     busy=false
     render()
     if (control && focused===control) app.querySelector('.sync-button')?.focus()
+    refreshPlanning()
   }
 }
 function shiftMonth(increment) {
@@ -1252,6 +1477,31 @@ document.addEventListener('click',event=>{
   if (action==='unpair-transfer') mutate('/api/account-pair',{ id,action:'delete' },'已解除轉帳配對')
   if (action==='more-unassigned') { accountListLimit+=12; render() }
   if (action==='reopen-month') mutate('/api/monthly-close',{ month,action:'reopen' },'已取消本月確認')
+  if (action==='new-holding' || action==='edit-holding') holdingForm(id)
+  if (action==='new-rate' || action==='edit-rate') rateForm(id)
+  if (action==='view-net-worth') showNetWorth(id)
+  if (action==='save-net-worth' && planningResult?.rows) mutate('/api/net-worth-snapshot',{
+    day:planningResult.day,base:planningResult.base,revision:planningResult.revision
+  },'已儲存淨值快照')
+  if (['delete-holding','delete-rate','delete-net-worth','delete-schedule'].includes(action)) {
+    const labels={ 'delete-holding':'手動資產或負債', 'delete-rate':'匯率紀錄', 'delete-net-worth':'淨值快照', 'delete-schedule':'週期排程' }
+    dialogContent('移除'+labels[action]+'？','<p>移除後會更新畫面上的估算。既有交易與其他已儲存的快照會保留。</p>'+
+      '<div class="dialog-actions">'+actionButton('confirm-'+action,'確認移除',id,true)+'</div>')
+  }
+  const removeRoutes={
+    'confirm-delete-holding':'/api/holding','confirm-delete-rate':'/api/exchange-rate',
+    'confirm-delete-net-worth':'/api/net-worth-snapshot','confirm-delete-schedule':'/api/cash-schedule'
+  }
+  if (Object.hasOwn(removeRoutes,action)) mutate(removeRoutes[action],{ id,action:'delete' },'已移除紀錄')
+  if (action==='new-schedule' || action==='edit-schedule') scheduleForm(id)
+  if (action==='link-schedule') scheduleLinkForm(id)
+  if (action==='view-schedule-link') {
+    const row=model.schedules.occurrences.find(item=>item.id===id)
+    const entry=row && model.transactions.find(item=>item.id===row.linked)
+    if (entry) dialogContent('已配對排程',kv([['排程日期',row.day],['實際交易',entry.title+' · '+entry.day],['實際金額',fullMoney(entry.amount,entry.currency)]])+
+      '<div class="dialog-actions">'+actionButton('transaction','查看交易',entry.id)+actionButton('unlink-schedule','解除配對',id)+'</div>')
+  }
+  if (action==='unlink-schedule') mutate('/api/cash-schedule-link',{ id,action:'delete' },'已解除排程配對')
   if (action==='new-goal' || action==='edit-goal') goalForm(id)
   if (action==='delete-goal') dialogContent('移除儲蓄目標？','<p>儲蓄目標和手動記錄的進度將移除。</p><div class="dialog-actions">'+actionButton('confirm-goal-delete','確認移除',id,true)+'</div>')
   if (action==='confirm-goal-delete') mutate('/api/savings-goal',{ id,action:'delete' },'已移除儲蓄目標')
@@ -1300,6 +1550,8 @@ document.addEventListener('submit',async event=>{
   }
   const simpleMutations={
     account:['/api/account','已儲存帳戶'], 'assign-account':['/api/account-assignment','已更新交易歸屬'], goal:['/api/savings-goal','已儲存儲蓄目標'],
+    holding:['/api/holding','已儲存估值'], 'exchange-rate':['/api/exchange-rate','已儲存匯率'],
+    'cash-schedule':['/api/cash-schedule','已儲存排程'], 'cash-schedule-link':['/api/cash-schedule-link','已確認排程配對'],
     project:['/api/project','已儲存專案'], 'transaction-labels':['/api/transaction-labels','已儲存標籤與專案']
   }
   if (Object.hasOwn(simpleMutations,form.dataset.form)) {
@@ -1356,6 +1608,9 @@ document.addEventListener('submit',async event=>{
   }
 })
 document.addEventListener('change',event=>{
+  if (event.target.id==='wealth-day' && event.target.value) { wealthDay=event.target.value; refreshPlanning() }
+  if (event.target.id==='planning-base') { planningBase=event.target.value; refreshPlanning() }
+  if (event.target.id==='fx-year') { fxYear=event.target.value; refreshPlanning() }
   if (event.target.classList.contains('batch-select')) {
     const { value,checked }=event.target
     if (checked && batchSelection.size>=100) { event.target.checked=false; notify('每批最多選取 100 筆'); return }
@@ -1401,6 +1656,7 @@ window.addEventListener('hashchange',()=>{
   render()
   window.scrollTo(0,0)
   if (page()==='alerts') refreshDevice().catch(()=>{})
+  refreshPlanning()
 })
 async function load() {
   try {
@@ -1410,6 +1666,7 @@ async function load() {
     if (!model.login) month ||= current()
     render()
     if (page()==='alerts') refreshDevice().catch(()=>{})
+    refreshPlanning()
   } catch (error) {
     app.innerHTML='<main class="signin">'+brand()+'<h1>無法載入資料</h1><p>'+esc(error.message)+'</p><a class="button" href="/">重新載入</a></main>'
   }

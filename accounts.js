@@ -207,15 +207,16 @@ function scheduledDue(period,day) {
   return date.toISOString().slice(0,10)
 }
 
-export function cashflowView(view,accounts,installments,goals = {},today) {
+export function cashflowView(view,accounts,installments,goals = {},today,scheduled = { occurrences:[],forecast:[] }) {
   const until=dayPlus(today,90)
   const opening={}
-  const events=[]
+  const events=[...scheduled.forecast]
   let omitted=0
   const push=(day,kind,title,currency,amount)=>{ if (day>=today && day<=until) events.push({ day,kind,title,currency,amount }) }
   for (const account of accounts.accounts) {
     opening[account.currency]=(opening[account.currency] || 0)+account.balance
-    if (account.salary && !view.transactions.some(entry=>entry.kind==='income' && !entry.repayment && entry.currency===account.currency &&
+    if (account.salary && !scheduled.occurrences.some(row=>row.kind==='income' && row.account===account.id && row.amount===account.salary.amount && row.day===account.salary.day) &&
+      !view.transactions.some(entry=>entry.kind==='income' && !entry.repayment && entry.currency===account.currency &&
       entry.day===account.salary.day && entry.amount===account.salary.amount && accounts.assignments[entry.id]?.account===account.id)) {
       push(account.salary.day,'income',account.name+' 預計入帳',account.currency,account.salary.amount)
     }

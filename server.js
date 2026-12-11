@@ -17,6 +17,9 @@ import { changeAccountRule, changeAdvance, changeLabels, changeProject, changeRe
 import { projectSummary } from './transaction-details.js'
 import { addBatchRecord, applyBatch, undoBatch } from './transaction-workspace.js'
 
+import { exchangeReport, holdingInput, holdingsView, isCurrency, netWorth, rateInput, validDay } from './wealth.js'
+import { scheduleInput, scheduledCashflow } from './cash-schedules.js'
+
 const env = process.env
 const real = env.BILL_RADAR_MODE === 'gmail'
 const config = { clientId:env.GOOGLE_CLIENT_ID, clientSecret:env.GOOGLE_CLIENT_SECRET, owner:env.BILL_RADAR_OWNER?.toLowerCase(), origin:env.BILL_RADAR_ORIGIN }
@@ -301,6 +304,7 @@ function updateAccount(input,today) {
   const checks=input.id?Object.values(state.balanceChecks || {}).filter(check=>check.account===input.id):[]
   if (input.action==='delete') {
     requireInput(!checks.length,'請先移除帳戶的餘額核對紀錄')
+    requireInput(!Object.values(state.cashSchedules || {}).some(item=>item.account===input.id),'請先移除此帳戶的週期排程')
     requireInput(!Object.values(state.accountRules || {}).some(rule=>rule.account===input.id),'請先移除帳戶使用的歸戶規則')
     requireInput(existing && !assigned.length,'請先移除帳戶的交易歸屬')
     delete accounts[input.id]
@@ -309,6 +313,7 @@ function updateAccount(input,today) {
     return
   }
   const item=accountInput(input,today)
+  if (existing && existing.currency!==item.currency) requireInput(!Object.values(state.cashSchedules || {}).some(schedule=>schedule.account===input.id),'有週期排程的帳戶無法變更幣別')
   requireInput(assigned.every(entry=>entry.day>=item.opened && entry.currency===item.currency),'期初日期或幣別與已歸戶交易不相容')
   requireInput(checks.every(check=>check.day>=item.opened && existing.currency===item.currency),'期初日期或幣別與已有的餘額核對紀錄不相容')
   accounts[input.id || 'account-'+randomUUID()]=item
@@ -371,6 +376,94 @@ function updateBatch(input,today) {
   const { fields,record }=applyBatch(state,view,input,today)
   const batchOperations=addBatchRecord(state.batchOperations,'batch-'+randomUUID(),record)
   persist({ ...fields,batchOperations })
+}
+
+function updateHolding(input,today) {
+  const holdings={ ...state.holdings }
+  const existing=input.id && Object.hasOwn(holdings,input.id) && holdings[input.id]
+  if (input.id) requireInput(existing,'找不到要調整的資產或負債')
+  if (input.action==='delete') {
+    requireInput(existing,'找不到要移除的資產或負債')
+    delete holdings[input.id]
+  } else {
+    const { name,kind,currency,day,amount }=holdingInput(input,today)
+    requireInput(!existing || (existing.currency===currency && existing.kind===kind),'已建立的項目須沿用原種類和幣別')
+    holdings[input.id || 'holding-'+randomUUID()]={ name,kind,currency,values:{ ...existing?.values,[day]:amount } }
+  }
+  persist({ holdings })
+}
+
+function updateExchangeRate(input,today) {
+  const exchangeRates={ ...state.exchangeRates }
+  if (input.id) requireInput(Object.hasOwn(exchangeRates,input.id),'找不到匯率紀錄')
+  if (input.action==='delete') {
+    requireInput(input.id,'找不到要移除的匯率')
+    delete exchangeRates[input.id]
+  } else {
+    const row=rateInput(input,today)
+    const duplicate=Object.entries(exchangeRates).find(([id,rate])=>id!==input.id && rate.day===row.day && rate.from===row.from && rate.to===row.to)
+    requireInput(!duplicate || !input.id,'同日同方向的匯率已存在')
+    exchangeRates[input.id || duplicate?.[0] || 'fx-'+randomUUID()]=row
+  }
+  persist({ exchangeRates })
+}
+
+function valuationInput(day,base,today) {
+  requireInput(isCurrency(base) && validDay(day) && day<=today,'請選擇有效估值日期及基準幣別')
+  return netWorth(state,day,base)
+}
+
+function updateNetWorth(input,today) {
+  const netWorthSnapshots={ ...state.netWorthSnapshots }
+  if (input.action==='delete') {
+    requireInput(typeof input.id==='string' && Object.hasOwn(netWorthSnapshots,input.id),'找不到要移除的淨值快照')
+    delete netWorthSnapshots[input.id]
+  } else {
+    const view=valuationInput(input.day,input.base,today)
+    requireInput(view.rows.length && !view.overflow,'沒有可儲存的項目，或金額超出支援範圍')
+    requireInput(input.revision===hash(JSON.stringify(view)).toString('hex'),'估值已變動，請重新檢查後再儲存')
+    requireInput(!Object.values(netWorthSnapshots).some(item=>item.day===view.day && item.base===view.base),'同日期及基準幣別已有快照')
+    netWorthSnapshots['net-worth-'+randomUUID()]=view
+  }
+  persist({ netWorthSnapshots })
+}
+
+function updateSchedule(input) {
+  const cashSchedules={ ...state.cashSchedules }
+  const existing=input.id && Object.hasOwn(cashSchedules,input.id) && cashSchedules[input.id]
+  if (input.id) requireInput(existing,'找不到週期排程')
+  if (input.action==='delete') {
+    requireInput(existing,'找不到要移除的排程')
+    delete cashSchedules[input.id]
+    const scheduleLinks=Object.fromEntries(Object.entries(state.scheduleLinks || {}).filter(([key])=>!key.startsWith(input.id+'/')))
+    persist({ cashSchedules,scheduleLinks })
+    return
+  }
+  const account=Object.hasOwn(state.accounts || {},input.account) && state.accounts[input.account]
+  const item=scheduleInput(input,account)
+  const linkedMonths=Object.keys(state.scheduleLinks || {}).filter(key=>key.startsWith(input.id+'/')).map(key=>key.split('/')[1])
+  if (existing && linkedMonths.length) {
+    requireInput(existing.account===item.account && existing.kind===item.kind && existing.day===item.day &&
+      linkedMonths.every(month=>month>=item.start && (!item.end || month<=item.end)),
+    '已有配對的排程須保留帳戶、收付方向、每月日期，且起訖月份須包含已配對月份')
+  }
+  cashSchedules[input.id || 'schedule-'+randomUUID()]=item
+  persist({ cashSchedules })
+}
+
+function updateScheduleLink(input,today) {
+  const scheduleLinks={ ...state.scheduleLinks }
+  if (input.action==='delete') {
+    requireInput(Object.hasOwn(scheduleLinks,input.id),'找不到要解除的排程配對')
+    delete scheduleLinks[input.id]
+  } else {
+    const view=ledger(state)
+    const accounts=accountView(view,state,today)
+    const occurrence=scheduledCashflow(state,view,accounts,today).occurrences.find(item=>item.id===input.id)
+    requireInput(occurrence?.possible.includes(input.entry),'找不到符合此次排程的未配對交易')
+    scheduleLinks[input.id]=input.entry
+  }
+  persist({ scheduleLinks })
 }
 
 function updateGoal(input) {
@@ -477,6 +570,7 @@ function snapshot() {
   const sources=sourceViews()
   const accounts=accountView(view,state,today)
   const installments=installmentsView(state.installments,today)
+  const schedules=scheduledCashflow(state,view,accounts,today)
   const monthlyCloses=closeView(view,accounts,state.monthlyCloses,today)
   const csvTemplates=Object.entries(state.csvTemplates || {}).map(([id,template])=>({ ...template,id })).sort((a,b)=>a.name.localeCompare(b.name,'zh-Hant'))
   const importBatches=Object.entries(state.importBatches || {}).map(([id,batch])=>({
@@ -490,7 +584,8 @@ function snapshot() {
     ...view, reports, sources, importBatches, accounts, monthlyCloses,csvTemplates,batchOperations,
     projects:projectSummary(state.projects,view.transactions),
     accountRules:Object.entries(state.accountRules || {}).map(([id,rule])=>({ ...rule,id })),
-    cashflow:cashflowView(view,accounts,installments,state.cashGoals,today),installments, pushKey:push?.publicKey || null, alerts:alertsView(today,view,reports,sources),
+    cashflow:cashflowView(view,accounts,installments,state.cashGoals,today,schedules),installments,
+    schedules:{ rules:schedules.schedules,occurrences:schedules.occurrences },wealth:holdingsView(state), pushKey:push?.publicKey || null, alerts:alertsView(today,view,reports,sources),
     categoryRules:sortedRules(state.categoryRules), ...recurringView(view.transactions,state.subscriptions,today), currencies:Object.keys(zones), categories,
     demo:!real, connected:!real || Boolean(state.refresh), today
   }
@@ -565,6 +660,20 @@ const server = createServer(async (request,response) => {
         const reports=monthlyReports(ledger(state).transactions,state.budgets)
         return download(response,'bill-radar-'+year+'-'+currency+'-annual.csv','text/csv',annualCsv(reports,year,currency))
       }
+      if (request.method === 'GET' && path === '/api/net-worth') {
+        const id=url.searchParams.get('id')
+        if (id) {
+          requireInput(Object.hasOwn(state.netWorthSnapshots || {},id),'找不到淨值快照')
+          return data(response,state.netWorthSnapshots[id])
+        }
+        const view=valuationInput(url.searchParams.get('day'),url.searchParams.get('base'),localDate())
+        return data(response,{ ...view,revision:hash(JSON.stringify(view)).toString('hex') })
+      }
+      if (request.method === 'GET' && path === '/api/exchange-report') {
+        const year=url.searchParams.get('year'),base=url.searchParams.get('base')
+        requireInput(typeof year==='string' && /^[1-9]\d{3}$/.test(year) && year<=localDate().slice(0,4) && isCurrency(base),'請選擇有效的年度及基準幣別')
+        return data(response,exchangeReport(ledger(state).transactions,state.exchangeRates,year,base))
+      }
       if (request.method === 'GET' && path === '/api/reminder.ics') {
         const bill=currentLedger(localDate()).bills.find(item=>item.key===url.searchParams.get('bill'))
         requireInput(bill && ['pending','soon'].includes(bill.paymentStatus.state),'這期帳單目前沒有可下載的提醒')
@@ -605,6 +714,16 @@ const server = createServer(async (request,response) => {
         persist(changeProject(state,input))
       } else if (path === '/api/transaction-labels') {
         persist(changeLabels(state,ledger(state),input))
+      } else if (path === '/api/holding') {
+        updateHolding(input,localDate())
+      } else if (path === '/api/exchange-rate') {
+        updateExchangeRate(input,localDate())
+      } else if (path === '/api/net-worth-snapshot') {
+        updateNetWorth(input,localDate())
+      } else if (path === '/api/cash-schedule') {
+        updateSchedule(input)
+      } else if (path === '/api/cash-schedule-link') {
+        updateScheduleLink(input,localDate())
       } else if (path === '/api/bill-payment') {
         updateBill(input,localDate())
       } else if (path === '/api/push') {

@@ -225,7 +225,7 @@ export function monthlyReports(transactions,budgets = {}) {
 
 const rulePattern = /^rule-[a-f\d-]{36}$/
 const baseBackupFields = ['messages','manual','edits','decisions','classifications','statementDecisions','billPayments','subscriptions']
-const optionalBackupFields = ['budgets','categoryRules','importBatches','installments','accounts','accountAssignments','accountPairs','monthlyCloses','cashGoals','csvTemplates','balanceChecks','splits','advances','repayments','accountRules','projects','transactionLabels']
+const optionalBackupFields = ['budgets','categoryRules','importBatches','installments','accounts','accountAssignments','accountPairs','monthlyCloses','cashGoals','csvTemplates','balanceChecks','splits','advances','repayments','accountRules','projects','transactionLabels','holdings','exchangeRates','netWorthSnapshots','cashSchedules','scheduleLinks']
 const backupFields = [...baseBackupFields,...optionalBackupFields]
 
 function validRule(rule,sourceIds) {
@@ -272,6 +272,11 @@ const validParsed = parsed => object(parsed) && Array.isArray(parsed.transaction
     parsed.bill.count === parsed.transactions.length && ((!parsed.bill.start && !parsed.bill.end) ||
     (validDay(parsed.bill.start) && validDay(parsed.bill.end) && parsed.bill.start <= parsed.bill.end))))
 
+function validQuote(value) {
+  return object(value) && inCurrency(value.from) && inCurrency(value.to) && value.from!==value.to && validDay(value.day) &&
+    typeof value.rate==='string' && /^\d{1,9}(?:\.\d{1,10})?$/.test(value.rate) && /[1-9]/.test(value.rate)
+}
+
 function validatesBackup(section,key,value,sourceIds) {
   if (section==='accounts') return accountPattern.test(key) && object(value) && typeof value.name==='string' && validTitle(value.name) &&
     ['bank','cash','wallet'].includes(value.type) && inCurrency(value.currency) && validDay(value.opened) && Number.isSafeInteger(value.opening) &&
@@ -297,6 +302,30 @@ function validatesBackup(section,key,value,sourceIds) {
     return required.every(key=>Object.hasOwn(columns,key)) &&
       Object.entries(columns).every(([key,label])=>allowed.includes(key) && typeof label==='string' && validTitle(label)) &&
       new Set(Object.values(columns)).size===Object.keys(columns).length
+  }
+  if (section==='holdings') return /^holding-[a-f\d-]{36}$/.test(key) && object(value) && typeof value.name==='string' &&
+    value.name.trim().length>0 && value.name.length<=100 && ['asset','liability'].includes(value.kind) && inCurrency(value.currency) &&
+    object(value.values) && Object.keys(value.values).length>0 && Object.entries(value.values).every(([day,amount])=>validDay(day) && validAmount(amount,true))
+  if (section==='exchangeRates') return /^fx-[a-f\d-]{36}$/.test(key) && validQuote(value)
+  if (section==='netWorthSnapshots') {
+    return /^net-worth-[a-f\d-]{36}$/.test(key) && object(value) && validDay(value.day) && inCurrency(value.base) &&
+      object(value.original) && Object.entries(value.original).every(([code,amount])=>inCurrency(code) && Number.isSafeInteger(amount)) &&
+      value.overflow===false && Array.isArray(value.missing) && value.missing.every(inCurrency) && Array.isArray(value.rows) &&
+      value.rows.every(row=>object(row) && typeof row.name==='string' && inCurrency(row.currency) && Number.isSafeInteger(row.amount) &&
+        (row.converted===null || Number.isSafeInteger(row.converted)) && ['account','asset','liability','card'].includes(row.type) &&
+        validDay(row.day) && (row.quote===null || (validQuote(row.quote) && typeof row.quote.inverse==='boolean'))) &&
+      (value.totals===null || (object(value.totals) && validAmount(value.totals.assets,true) && validAmount(value.totals.liabilities,true) &&
+        value.totals.net===value.totals.assets-value.totals.liabilities))
+  }
+  if (section==='cashSchedules') return /^schedule-[a-f\d-]{36}$/.test(key) && object(value) && typeof value.name==='string' &&
+    value.name.trim().length>0 && value.name.length<=100 && ['income','expense'].includes(value.kind) &&
+    typeof value.account==='string' && accountPattern.test(value.account) && validAmount(value.amount) &&
+    Number.isInteger(value.day) && value.day>=1 && value.day<=31 && typeof value.start==='string' && periodPattern.test(value.start) &&
+    (value.end==='' || (typeof value.end==='string' && periodPattern.test(value.end) && value.end>=value.start))
+  if (section==='scheduleLinks') {
+    const [id,month,...extra]=key.split('/')
+    return !extra.length && /^schedule-[a-f\d-]{36}$/.test(id) && periodPattern.test(month) &&
+      typeof value==='string' && entryPattern.test(value)
   }
   if (section==='splits' || section==='advances' || section==='repayments') {
     if (!entryPattern.test(key) || !object(value) || !inCurrency(value.currency) || !validAmount(value.amount) ||

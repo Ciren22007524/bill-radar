@@ -425,3 +425,14 @@ button.fixed-row:hover,button.statement-row:hover { background:#faf9ff }
 .advance-person { border-top:1px solid var(--line); padding:9px 0 }
 .advance-person h3 { margin-top:0 }
 .advance-person .dialog-actions { margin-top:8px }
+
+.planning-pickers { margin:4px 0 12px }
+.planning-pickers label { display:grid; gap:4px; font-size:11px; color:var(--muted); min-width:0 }
+.planning-pickers input,.planning-pickers select { max-width:100% }
+.planning-metrics { margin-bottom:11px }
+.value-row { grid-template-columns:minmax(0,1fr) auto; gap:9px; }
+.value-rows { margin-top:8px }
+.exchange-details { margin-top:12px; font-size:12px }
+.exchange-details summary { color:var(--purple); cursor:pointer; font-weight:750 }
+.exchange-details>div { max-height:340px; overflow:auto; margin-top:5px }
+.exchange-row:hover { background:#faf9ff }
