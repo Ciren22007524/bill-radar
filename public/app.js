@@ -74,7 +74,8 @@ function header() {
     (active==='transactions'?actionButton('new-transaction','補登交易','',true):active==='recurring'?actionButton('new-subscription','新增固定支出','',true):'')+
     (active==='installments'?actionButton('new-installment','新增分期','',true):active==='accounts'?actionButton('new-account','新增帳戶','',true):active==='balance-checks' && model.accounts.accounts.length?actionButton('new-balance-check','新增核對','',true):'')+
     (active==='alerts'?'':alertShortcut())+
-    '<button type="button" class="button sync-button" data-action="sync" '+(busy?'disabled aria-busy="true"':'')+'>'+icon('refresh',17)+'<span>'+(busy?'同步中…':'立即同步')+'</span></button></div></header>'
+    (model.gmailNeedsPreview?actionButton('gmail-trial','開始 Gmail 試跑','',true):
+      '<button type="button" class="button sync-button" data-action="sync" '+(busy?'disabled aria-busy="true"':'')+'>'+icon('refresh',17)+'<span>'+(busy?'同步中…':'立即同步')+'</span></button>')+'</div></header>'
 }
 function monthControls() {
   const currencies = page()==='closing'?[]:page()==='reports' ? model.currencies :
@@ -344,7 +345,7 @@ function billsPage() {
     (model.bills.length?'<div class="bill-table">'+model.bills.map(bill=>'<button class="bill-row" data-action="bill" data-id="'+esc(bill.mail)+'"><span class="bill-card-icon">'+icon('credit',22)+'</span><span><strong>'+esc(cardName(bill))+' •••• '+esc(bill.card)+'</strong><small>'+prettyMonth(bill.period)+'期 · '+(bill.coverage==='details'?'包含交易明細':'僅涵蓋帳單總額')+' · <em class="bill-status payment-'+bill.paymentStatus.state+'">'+paymentLabel(bill)+'</em></small></span><span class="bill-row-date">'+bill.due+'</span><strong>'+fullMoney(bill.amount,bill.currency)+'</strong>'+icon('right',17)+'</button>').join('')+'</div>':blank('bill','尚無帳單','收到符合來源設定的電子帳單後會在這裡顯示。'))+'</section>'
 }
 const coverageLabels={ expense:'消費／付款',refund:'退款',income:'入帳',transfer:'轉帳／繳費',bill:'電子帳單' }
-const runKinds={ manual:'立即同步',scheduled:'背景同步',startup:'啟動同步',replay:'指定區間重跑' }
+const runKinds={ manual:'立即同步',scheduled:'背景同步',startup:'啟動同步',replay:'指定區間重跑',trial:'試跑後匯入' }
 const runStates={ running:'進行中',waiting:'等待',completed:'已完成',issues:'完成，有問題',error:'失敗',interrupted:'已中斷' }
 let sampleState,syncPoll=false
 
@@ -436,7 +437,7 @@ function syncHistoryPanel() {
   }).join('')
   return '<section class="panel main-panel" id="sync-history-panel"><div class="panel-head"><div><h2>同步紀錄</h2><p>'+
     (model.demo?'示範郵件 · 最近 40 次':'最近 40 次 Gmail 同步')+'</p></div>'+
-    (model.sources.some(item=>item.enabled)?actionButton('sync-replay','指定區間重跑','',true):'')+'</div>'+
+    (!model.gmailNeedsPreview && model.sources.some(item=>item.enabled)?actionButton('sync-replay','指定區間重跑','',true):'')+'</div>'+
     (rows||blank('clock','尚無同步紀錄','立即同步或重跑指定日期後即可查看。'))+'</section>'
 }
 
@@ -448,7 +449,89 @@ function sourceToolsPage() {
     '<div class="dialog-actions"><small class="parser-label">'+(item.parser==='custom'?'部署來源解析器':'內建純文字解析器')+'</small>'+
     actionButton('test-source','試解析',item.id)+actionButton('edit-source-rules','編輯規則',item.id,true)+'</div></article>').join('')
   return '<div class="sources-page"><section class="panel main-panel"><div class="panel-head"><div><h2>來源規則</h2><p>'+
-    (model.demo?'設定用於示範郵件。':'設定會在下次同步套用。')+'</p></div>'+link('sources','來源與同步')+'</div>'+rows+'</section>'+syncHistoryPanel()+'</div>'
+    (model.demo?'設定用於示範郵件。':'設定會在下次同步套用。')+'</p></div>'+link('sources','來源與同步')+'</div>'+
+    sourceActions()+rows+'</section>'+syncHistoryPanel()+'</div>'
+}
+
+function sourceActions() {
+  return '<div class="section-actions">'+actionButton('gmail-trial','整批試跑')+
+    actionButton('source-coverage','每月涵蓋檢查')+
+    (!model.demo && !model.gmailNeedsPreview?actionButton('auto-sync',model.autoSync?'暫停背景同步':'啟用背景同步'):'')+'</div>'
+}
+
+function trialForm() {
+  const sources=model.sources.filter(source=>source.enabled)
+  if (!sources.length) { notify('請先啟用至少一個來源'); return }
+  const from=new Date(Date.parse(model.today)-29*86400000).toISOString().slice(0,10)
+  dialogContent(model.demo?'示範郵件試跑':'Gmail 試跑','<p>依台北時間的郵件收到日搜尋，最多 93 天。確認後才會匯入試跑中可解析的新增與更新通知。</p>'+
+    '<form class="editor" data-form="gmail-trial">'+selection('source','試跑來源',[['all','所有啟用來源'],...sources.map(source=>[source.id,source.name])],'all')+
+    '<div class="editor-grid">'+formInput('from','開始日期',from,'type="date" max="'+model.today+'" required')+
+    formInput('to','結束日期',model.today,'type="date" max="'+model.today+'" required')+
+    '</div><div class="dialog-actions">'+submitLabel('開始掃描')+'</div></form>')
+}
+
+function showTrial(trial) {
+  const { id,status,sources,rows }=trial
+  const counts=sources.map(item=>'<section class="sync-run-source"><h3>'+esc(sourceName(item.source))+'</h3>'+
+    kv([['郵件日期',item.from+' 至 '+item.to],['狀態',runStates[item.state]],['讀取',item.read],
+      ['新增',item.added],['更新',item.updated],['相同',item.unchanged],['解析失敗',item.failed],
+      ['略過',item.skipped],['其中規則衝突',item.ambiguous]])+
+    (item.error?'<p class="issue-message">'+esc(item.error)+'</p>':'')+'</section>').join('')
+  const outcomes={ added:'新增',updated:'更新',unchanged:'相同',failed:'解析失敗' }
+  const details=rows.length?'<details><summary>查看 '+rows.length+' 封候選通知</summary>'+rows.map(row=>
+    '<section class="sync-run-source"><h3>'+esc(row.subject || '無主旨')+'</h3><p>'+esc(sourceName(row.source))+' · '+syncDate(row.received)+' · '+outcomes[row.outcome]+'</p>'+
+    (row.error?'<p class="issue-message">'+esc(row.error)+'</p>':'')+
+    kv([...(row.transactions || []).map(tx=>[esc(tx.day+' · '+tx.title),fullMoney(tx.amount,tx.currency)]),
+      ...(row.bill?[[esc(row.bill.period+' 期 · 截止 '+row.bill.due),fullMoney(row.bill.amount,row.bill.currency)]]:[])])+'</section>').join('')+'</details>':''
+  const controls=status==='ready'?'<form class="editor" data-form="confirm-trial" data-id="'+esc(id)+'"><p>匯入後，首頁會依對帳規則更新。解析失敗的通知可調整規則後再試跑。</p>'+
+    (model.gmailNeedsPreview?'<label class="editor-check"><input type="checkbox" name="autoSync"><span>從本次試跑開始時間起，每 10 分鐘同步新通知</span></label>':'')+
+    '<div class="dialog-actions">'+actionButton('new-trial','另選日期')+submitLabel('確認匯入')+'</div></form>':
+    status==='running'?'<p id="trial-running" role="status">掃描中。關閉視窗後可回來查看進度。</p>':
+    '<div class="dialog-actions">'+actionButton('new-trial','重新試跑','',true)+'</div>'
+  dialogContent(status==='running'?'掃描郵件':status==='error'?'試跑未完成':'試跑結果',counts+
+    (status==='running'?'':details)+controls)
+}
+
+let trialRequest=0
+async function refreshTrial(payload) {
+  const request=++trialRequest
+  const screen=dialog.querySelector('.dialog-head')
+  const read=await api('/api/gmail-trial',payload)
+  if (request!==trialRequest || !screen?.isConnected || !dialog.open || read.login) return
+  const trial=read.trial
+  if (!trial || trial.status==='confirmed') { trialForm(); return }
+  showTrial(trial)
+  if (trial.status==='running') setTimeout(()=>{
+    if (request===trialRequest && dialog.querySelector('#trial-running')) refreshTrial().catch(error=>notify(error.message))
+  },1000)
+}
+
+async function openTrial() {
+  dialogContent('整批試跑','<p role="status">讀取試跑進度…</p>')
+  try { await refreshTrial() } catch (error) { notify(error.message); if (dialog.open) trialForm() }
+}
+
+async function showCoverage(period=current()) {
+  const panel='<form class="editor" data-form="coverage-month"><div class="editor-grid">'+
+    formInput('month','檢查月份',period,'type="month" max="'+current()+'" required')+
+    '</div><div class="dialog-actions">'+submitLabel('查看月份')+'</div></form>'
+  dialogContent('每月涵蓋檢查',panel+'<p id="coverage-loading" role="status">載入中…</p>')
+  const loading=dialog.querySelector('#coverage-loading')
+  try {
+    const result=await api('/api/source-coverage?month='+encodeURIComponent(period))
+    if (!loading.isConnected || !dialog.open || result.login) return
+    const sections=result.sources.map(source=>{
+      const configured=source.coverageTypes.map(kind=>coverageLabels[kind]).join('、') || '尚未設定'
+      return '<section class="sync-run-source"><h3>'+esc(sourceName(source.source))+'</h3><p>'+esc(configured)+
+        (source.enabled?'':' · 已暫停')+'</p>'+(source.coverage?'<p>'+esc(source.coverage)+'</p>':'')+
+        (source.error?'<p class="issue-message">'+esc(source.error)+'</p>':'')+
+        kv([['最後成功同步',syncDate(source.lastSync)],['當月郵件',source.received || '無紀錄'],['解析異常',source.failed],
+          ...Object.entries(source.kinds).map(([kind,count])=>[coverageLabels[kind] || '待分類入帳',count]),
+          ['當期帳單',source.bills.total || '無紀錄'],['僅帳單總額',source.bills.summaryOnly],['附帳單明細',source.bills.withDetails],
+          ['明細已配對',source.bills.matched],['明細已補登',source.bills.backfilled],['明細待核對',source.bills.review]])+'</section>'
+    }).join('')
+    dialogContent('每月涵蓋檢查',panel+'<p>「無紀錄」表示工作區沒有存到資料。郵件按收到月份統計，一封信可涵蓋多種類型。帳單則按期別統計。</p>'+sections)
+  } catch (error) { if (loading.isConnected) loading.textContent=error.message }
 }
 
 function showSyncDetails(id) {
@@ -495,7 +578,8 @@ async function refreshSyncHistory() {
 }
 
 function sourcesPage() {
-  return '<div class="sources-page"><section class="panel main-panel"><div class="panel-head"><div><h2>同步來源</h2><p>'+(model.demo?'示範資料 · Gmail 尚未連線':'Gmail 已連線 · 每 10 分鐘自動同步')+'</p></div>'+link('source-tools','來源設定與試解析')+'</div>'+
+  const status=model.demo?'示範資料 · Gmail 尚未連線':model.gmailNeedsPreview?'Gmail 已連線 · 等待首次試跑':model.autoSync?'Gmail 已連線 · 每 10 分鐘自動同步':'Gmail 已連線 · 背景同步已暫停'
+  return '<div class="sources-page"><section class="panel main-panel"><div class="panel-head"><div><h2>同步來源</h2><p>'+status+'</p></div>'+link('source-tools','來源設定與試解析')+'</div>'+sourceActions()+
     model.sources.map(source=>'<article class="source-detail">'+sourceRow(source,true)+
       (source.error?'<p class="issue-message">'+icon('warning',16)+esc(source.error)+'</p>':'')+
       source.failures.map(entry=>'<div class="issue-message">'+icon('warning',16)+'<span>'+esc(entry.subject)+' · '+esc(entry.error)+(entry.retained?' · 保留上次解析結果':'')+'</span><button class="button" data-action="retry" data-id="'+esc(entry.id)+'">重新處理</button></div>').join('')+
@@ -503,7 +587,8 @@ function sourcesPage() {
     (!model.demo?'<button class="button logout" data-action="logout">登出工作區</button>':'')+'</section><section class="panel main-panel"><div class="panel-head"><div><h2>待核對</h2><p>'+model.review.length+' 筆需要確認</p></div><span class="minor-icon">'+icon('warning',19)+'</span></div>'+
     (model.review.length?model.review.map((item,index)=>'<button class="review-row" data-action="review" data-id="'+index+'"><span class="transaction-icon peach">'+icon('warning',18)+'</span><span><strong>'+esc(item.entry.title)+'</strong><small>'+esc(sourceName(item.entry.source))+' · '+({ classification:'入帳用途待分類', duplicate:'可能重複的通知', statement:'帳單明細待比對' })[item.type]+'</small></span><strong>'+fullMoney(item.entry.amount,item.entry.currency)+'</strong>'+icon('right',16)+'</button>').join(''):blank('check','所有交易均已核對','需要確認的交易會在這裡顯示。'))+'</section>'+
     '<section class="panel main-panel data-panel"><div class="panel-head"><div><h2>匯出與備份</h2><p>匯出交易，或合併還原相同來源設定的帳務備份。</p></div><span class="minor-icon">'+icon('shield',19)+'</span></div>'+
-    '<div class="section-actions"><a class="button" href="/api/export.csv" download>匯出全部交易 CSV</a><a class="button" href="/api/backup" download>下載 JSON 備份</a>'+actionButton('restore','還原備份')+'</div></section>'+importHistory()+csvTemplatesPanel()+'</div>'
+    '<div class="section-actions"><a class="button" href="/api/export.csv" download>匯出全部交易 CSV</a><a class="button" href="/api/backup" download>下載 JSON 備份</a>'+
+    actionButton('backup-versions','備份版本')+actionButton('restore','還原備份')+'</div></section>'+importHistory()+csvTemplatesPanel()+'</div>'
 }
 function render(focus = '') {
   if (model?.login) {
@@ -522,7 +607,10 @@ function dialogContent(title,content) {
   dialog.innerHTML = '<div class="dialog-head"><h2 id="dialog-title">'+esc(title)+'</h2><button class="icon-button" aria-label="關閉" data-action="close">'+icon('close',21)+'</button></div>'+content
   if (!dialog.open) dialog.showModal()
 }
-dialog.addEventListener('close',()=>focusReturn?.isConnected && focusReturn.focus())
+dialog.addEventListener('close',()=>{
+  restoreSelection=undefined
+  if (focusReturn?.isConnected) focusReturn.focus()
+})
 dialog.addEventListener('click',event=>{ if (event.target===dialog) dialog.close() })
 const kv = rows => '<dl class="detail-list">'+rows.map(([label,value])=>'<div><dt>'+label+'</dt><dd>'+esc(value)+'</dd></div>').join('')+'</dl>'
 const actionButton = (action,label,id='',primary=false) => '<button type="button" class="button '+(primary?'primary':'')+'" data-action="'+action+'" data-id="'+esc(id)+'">'+label+'</button>'
@@ -1483,10 +1571,61 @@ function showBill(id) {
     (bill.reconciliation?.rows.some(row=>row.type==='分期')?'<div class="dialog-actions">'+bill.reconciliation.rows.filter(row=>row.type==='分期')
       .map(row=>actionButton('plan-bill-row','規劃分期 · '+esc(row.title),row.id)).join('')+'</div>':''))
 }
+let restoreSelection
+const backupSections={
+  messages:'來源通知',manual:'補登與匯入交易',edits:'交易更正',decisions:'重複通知核對',classifications:'入帳分類',
+  statementDecisions:'帳單對帳',billPayments:'繳款狀態',subscriptions:'固定支出',budgets:'分類預算',categoryRules:'分類規則',
+  importBatches:'匯入批次',installments:'分期計畫',accounts:'帳戶',accountAssignments:'交易歸戶',accountPairs:'轉帳配對',
+  monthlyCloses:'月底結帳',cashGoals:'儲蓄目標',csvTemplates:'CSV 範本',balanceChecks:'餘額核對',splits:'交易拆分',
+  advances:'代墊',repayments:'還款配對',accountRules:'歸戶規則',projects:'專案',transactionLabels:'專案與標籤',
+  holdings:'資產與負債',exchangeRates:'匯率',netWorthSnapshots:'淨值快照',cashSchedules:'週期現金流',
+  scheduleLinks:'排程配對',sourceSettings:'來源設定'
+}
+
+async function showBackups(create=false) {
+  dialogContent('備份版本','<p id="backups-loading" role="status">'+(create?'建立備份中…':'載入備份版本…')+'</p>')
+  const loading=dialog.querySelector('#backups-loading')
+  try {
+    const result=await api('/api/backups',create?{}:undefined)
+    if (!loading.isConnected || !dialog.open || result.login) return
+    const rows=result.versions.map(version=>'<section class="sync-run-source"><h3>'+
+      (version.kind==='daily'?'每日備份 · '+esc(version.id.slice(6)):'手動備份')+'</h3><p>'+
+      esc(new Intl.DateTimeFormat('zh-TW',{ timeZone:'Asia/Taipei',dateStyle:'medium',timeStyle:'short' }).format(new Date(version.created)))+
+      ' · '+Math.ceil(version.bytes/1024)+' KB</p><div class="section-actions">'+
+      '<a class="button" href="/api/backup-version?id='+encodeURIComponent(version.id)+'" download>下載</a>'+
+      actionButton('preview-version','預覽還原',version.id)+'</div></section>').join('')
+    dialogContent('備份版本','<p>版本存在此部署。保留最近 14 份每日備份與 10 份手動備份。</p>'+
+      '<div class="section-actions">'+actionButton('create-backup','建立手動備份','',true)+'</div>'+
+      (rows || '<p>目前沒有備份版本。</p>'))
+    if (create) notify('已建立手動備份')
+  } catch (error) { if (loading.isConnected) loading.textContent=error.message }
+}
+
+async function previewRestore(selection,label) {
+  dialogContent('還原試跑','<p id="restore-loading" role="status">比對備份與現有帳務…</p>')
+  const loading=dialog.querySelector('#restore-loading')
+  try {
+    const result=await api('/api/restore-preview',selection)
+    if (!loading.isConnected || !dialog.open || result.login) return
+    restoreSelection={ selection,label,revision:result.revision }
+    const rows=Object.entries(result.sections).filter(([,counts])=>counts.added || counts.retained)
+      .map(([section,counts])=>[backupSections[section] || esc(section),'加入 '+counts.added+' 筆 · 保留 '+counts.retained+' 筆'])
+    dialogContent('還原試跑','<p>'+esc(label)+'</p>'+
+      kv([['將加入（共計）',result.added],['將保留既有紀錄（共計）',result.retained],...rows])+
+      '<div class="dialog-actions">'+actionButton(selection.id?'backup-versions':'restore','返回')+
+      actionButton('refresh-restore','重新比對')+actionButton('confirm-restore','合併還原','',true)+'</div>')
+  } catch (error) {
+    if (loading.isConnected) {
+      loading.textContent=error.message
+      loading.insertAdjacentHTML('afterend','<div class="dialog-actions">'+actionButton(selection.id?'backup-versions':'restore','返回')+'</div>')
+    }
+  }
+}
+
 function restoreForm() {
   dialogContent('合併還原備份','<p>匯入相同模式及來源 ID 匯出的帳務備份。若已有相同識別碼的紀錄，會保留工作區內的版本。備份包含原始財務通知內容。</p>'+
     '<form class="editor" data-form="restore"><label><span>選擇 JSON 備份</span><input type="file" name="backup" accept="application/json,.json" required></label>'+
-    '<label class="editor-check"><input type="checkbox" name="confirm" required><span>確認合併還原</span></label><div class="dialog-actions">'+submitLabel('合併還原')+'</div></form>')
+    '<div class="dialog-actions">'+submitLabel('預覽還原')+'</div></form>')
 }
 function showReview(index) {
   const item = model.review[index]
@@ -1599,6 +1738,10 @@ document.addEventListener('click',event=>{
   if (action==='reset-source-rules') dialogContent('還原來源預設？','<p>下次同步將改用部署時的設定。已匯入的帳務會保留。</p><div class="dialog-actions">'+
     actionButton('confirm-source-reset','確認還原',id,true)+'</div>')
   if (action==='confirm-source-reset') mutate('/api/source-settings',{ id,action:'reset' },'已還原來源預設')
+  if (action==='gmail-trial') openTrial()
+  if (action==='new-trial') { trialRequest++; trialForm() }
+  if (action==='source-coverage') showCoverage()
+  if (action==='auto-sync') mutate('/api/gmail-auto-sync',{ enabled:!model.autoSync },model.autoSync?'已暫停背景同步':'已啟用背景同步')
   if (action==='sync-details') showSyncDetails(id)
   if (action==='sync-replay') replayForm()
   if (action==='bill') showBill(id)
@@ -1611,6 +1754,12 @@ document.addEventListener('click',event=>{
   if (action==='track-suggestion') mutate('/api/subscription',{ suggestion:id },'已加入固定支出')
   if (action==='delete-subscription') mutate('/api/subscription',{ id, action:'delete' },'已停止追蹤')
   if (action==='restore') restoreForm()
+  if (action==='backup-versions' || action==='create-backup') showBackups(action==='create-backup')
+  if (action==='preview-version') previewRestore({ id },id.startsWith('daily-')?'每日備份 · '+id.slice(6):'手動備份')
+  if (action==='refresh-restore' && restoreSelection) previewRestore(restoreSelection.selection,restoreSelection.label)
+  if (action==='confirm-restore' && restoreSelection) mutate('/api/restore',{
+    ...restoreSelection.selection,revision:restoreSelection.revision,confirm:true
+  },'已合併還原備份')
   if (action==='advanced-search') advancedSearchForm()
   if (action==='clear-advanced') { advancedSearch=null; batchSelection.clear(); render() }
   if (action==='batch-toggle') { batchMode=!batchMode; batchSelection.clear(); render() }
@@ -1764,13 +1913,26 @@ document.addEventListener('submit',async event=>{
   if (form.dataset.form==='rule') {
     mutate('/api/category-rule',{ ...Object.fromEntries(fields), enabled:fields.has('enabled'), id:form.dataset.id },'已儲存分類規則')
   }
+  if (form.dataset.form==='coverage-month') showCoverage(fields.get('month'))
+  if (form.dataset.form==='gmail-trial') {
+    const source=fields.get('source')
+    const submit=form.querySelector('button[type="submit"]')
+    submit.disabled=true
+    try {
+      await refreshTrial({ source:source==='all'?'':source,from:fields.get('from'),to:fields.get('to') })
+    } catch (error) { notify(error.message) }
+    finally { submit.disabled=false }
+  }
+  if (form.dataset.form==='confirm-trial') mutate('/api/gmail-trial/confirm',{
+    id:form.dataset.id,confirm:true,autoSync:fields.has('autoSync')
+  },'已確認試跑並匯入通知')
   if (form.dataset.form==='restore') {
     const file=fields.get('backup')
     try {
       if (!file?.size || file.size>31*1024*1024) throw new Error('請選擇小於 31 MB 的 JSON 備份')
       const backup=JSON.parse(await file.text())
       if (!form.isConnected || !dialog.open) return
-      mutate('/api/restore',{ backup, confirm:fields.has('confirm') },'已合併還原備份')
+      previewRestore({ backup },file.name)
     } catch (error) { notify(error instanceof SyntaxError?'備份檔案的 JSON 格式無效':error.message) }
   }
 })

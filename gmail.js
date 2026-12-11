@@ -41,7 +41,7 @@ function htmlText(html) {
     })
 }
 
-export async function syncSource(source, access, receive, { window, stats, matches }) {
+export async function syncSource(source, access, receive, { window, stats, matches, checkCandidate, checkPage }) {
   const headers = { Authorization:'Bearer ' + access }
   const after=Math.floor(window.from/1000)-1
   const before=Math.ceil(window.until/1000)
@@ -75,12 +75,14 @@ export async function syncSource(source, access, receive, { window, stats, match
   }
   let pageToken=''
   do {
+    checkPage?.()
     const search=new URLSearchParams({ q:query,maxResults:'100' })
     if (pageToken) search.set('pageToken',pageToken)
     const page=await json(gmailRoot+'/messages?'+search,{ headers })
     for (const hit of page.messages || []) {
       if (seen.has(hit.id)) continue
       seen.add(hit.id)
+      checkCandidate?.()
       const endpoint=gmailRoot+'/messages/'+encodeURIComponent(hit.id)
       const summary=await getMessage(endpoint+'?'+metadata)
       stats.read++

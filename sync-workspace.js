@@ -63,7 +63,7 @@ export function samplePreview(source,input,parser,now=new Date()) {
   return { rule, parsed:parsed.parsed }
 }
 
-export function ingestMessage(state,message,parser,now=new Date()) {
+export function planIngest(state,message,parser,now=new Date()) {
   const record=parseRecord(message,parser)
   const previous=state.messages[record.id]
   if (record.status==='error') {
@@ -71,15 +71,20 @@ export function ingestMessage(state,message,parser,now=new Date()) {
     const limited=String(reason).slice(0,300)
     if (previous?.status==='ok' && previous.source===record.source) {
       const { error,...fields }=record
-      state.messages[record.id]={ ...fields,status:'ok',parsed:previous.parsed,retryError:limited,retryAt:now.toISOString() }
-    } else state.messages[record.id]={ ...record,error:limited }
-    return 'failed'
+      return { outcome:'failed',record:{ ...fields,status:'ok',parsed:previous.parsed,retryError:limited,retryAt:now.toISOString() } }
+    }
+    return { outcome:'failed',record:{ ...record,error:limited } }
   }
   const unchanged=previous && previous.status===record.status && !previous.retryError &&
     previous.source===record.source && previous.subject===record.subject && previous.received===record.received &&
     previous.body===record.body && isDeepStrictEqual(previous.parsed,record.parsed)
+  return { outcome:unchanged?'unchanged':previous?'updated':'added',record }
+}
+
+export function ingestMessage(state,message,parser,now=new Date()) {
+  const { outcome,record }=planIngest(state,message,parser,now)
   state.messages[record.id]=record
-  return unchanged?'unchanged':previous?'updated':'added'
+  return outcome
 }
 
 export const sourceStats = (source,window) => ({

@@ -415,6 +415,7 @@ export function mergeBackup(state,backup,mode) {
   requireInput(object(backup.records) && baseBackupFields.every(field=>Object.hasOwn(backup.records,field)) &&
     Object.keys(backup.records).every(field=>backupFields.includes(field)),'備份缺少必要資料或包含不支援的欄位')
   const additions={}
+  const sections={}
   let added=0, retained=0
   for (const section of backupFields) {
     const records=Object.hasOwn(backup.records,section) ? backup.records[section] : {}
@@ -423,6 +424,7 @@ export function mergeBackup(state,backup,mode) {
     const incoming=Object.entries(records).filter(([key])=>!Object.hasOwn(existing,key))
     added+=incoming.length
     retained+=Object.keys(records).length-incoming.length
+    sections[section]={ added:incoming.length,retained:Object.keys(records).length-incoming.length }
     additions[section]=Object.fromEntries(incoming)
   }
   const combined=Object.fromEntries(backupFields.map(field=>[field,{ ...state[field], ...additions[field] }]))
@@ -431,7 +433,9 @@ export function mergeBackup(state,backup,mode) {
       delete combined.manual[id]
       added--
       retained++
+      sections.manual.added--
+      sections.manual.retained++
     }
   }
-  return { combined, added, retained }
+  return { combined, added, retained, sections }
 }

@@ -21,7 +21,8 @@ import { exchangeReport, holdingInput, holdingsView, isCurrency, netWorth, rateI
 import { scheduleInput, scheduledCashflow } from './cash-schedules.js'
 
 import { sourceMatch, validSourceSettings } from './source-config.js'
-import { ingestMessage, replayInput, samplePreview, sourceDefaults, sourceInput, sourceStats, syncInterval } from './sync-workspace.js'
+import { ingestMessage, planIngest, replayInput, samplePreview, sourceDefaults, sourceInput, sourceStats, syncInterval } from './sync-workspace.js'
+import { localBackups, sourceCoverage } from './recovery.js'
 
 const env = process.env
 const real = env.BILL_RADAR_MODE === 'gmail'
@@ -85,26 +86,27 @@ function matchingSources(sources,sender,subject) {
   })
 }
 
-function matchesSource(source,sender,subject) {
-  const matches=matchingSources(state.sources,sender,subject)
+function matchesSource(source,sender,subject,sources=state.sources) {
+  const matches=matchingSources(sources,sender,subject)
   if (matches.length===1) return matches[0].id===source.id?'match':'skip'
   return matches.some(item=>item.id===source.id)?'conflict':'skip'
 }
 
-function runDemoSource(source,window,stats) {
+function runDemoSource(source,window,stats,collect=receive,sources=state.sources,checkCandidate) {
   for (const record of Object.values(state.messages)) {
     if (record.source!==source.id || !record.id.startsWith('demo-')) continue
     const received=Date.parse(record.received)
     if (received<window.from || received>=window.until) continue
+    checkCandidate?.()
     stats.read++
     const sender=record.sender || configured.find(item=>item.id===source.id)?.senders[0]
-    const match=matchesSource(source,sender,record.subject)
+    const match=matchesSource(source,sender,record.subject,sources)
     if (match!=='match') {
       stats.skipped++
       if (match==='conflict') stats.ambiguous++
       continue
     }
-    stats[receive({ ...record,sender })]++
+    stats[collect({ ...record,sender })]++
   }
 }
 
@@ -151,6 +153,10 @@ function runSync(kind='scheduled',replay) {
   const targets=state.sources.filter(source=>source.enabled && (!replay?.source || source.id===replay.source))
     .map(source=>{
       const window=syncInterval(source,started,replay)
+      if (!replay && real && state.gmailSyncSince && window.from<Date.parse(state.gmailSyncSince)) {
+        window.from=Date.parse(state.gmailSyncSince)
+        window.fromDay=localDate(new Date(window.from))
+      }
       return { source,window,stats:sourceStats(source,window) }
     })
   if (!targets.length) return Promise.resolve(null)
@@ -162,17 +168,134 @@ function runSync(kind='scheduled',replay) {
 }
 
 const syncTimer=setInterval(()=>{
-  if (!real || state.refresh) runSync().catch(error=>console.error('Background sync failed:',error.message))
+  if (!real || (state.refresh && state.autoSync!==false)) runSync().catch(error=>console.error('Background sync failed:',error.message))
 },Number(env.BILL_RADAR_SYNC_INTERVAL_MS || 600_000))
 syncTimer.unref()
-if (real && state.refresh) runSync('startup').catch(error=>console.error('Startup sync failed:',error.message))
+if (real && state.refresh && state.autoSync!==false) runSync('startup').catch(error=>console.error('Startup sync failed:',error.message))
 
 const mode = real ? 'gmail' : 'demo'
 const importRequestLimit = 2 * 1024 * 1024
 const backupLimit = 32 * 1024 * 1024
+const backups=localBackups(directory,mode)
+function dailyBackup() {
+  try {
+    if (!real || state.refresh) backups.save(state,'daily')
+  } catch (error) { console.error('Daily backup failed:',error.code || error.name) }
+}
+dailyBackup()
+setInterval(dailyBackup,60_000).unref()
 const assets = new Set(['/', '/app.js', '/reporting.js', '/styles.css', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png', '/sw.js'])
 const mime = { '.js':'text/javascript', '.css':'text/css', '.svg':'image/svg+xml', '.png':'image/png', '.webmanifest':'application/manifest+json' }
 const hash = value => createHash('sha256').update(value).digest()
+const gmailNeedsPreview=()=>real && state.autoSync===false && !state.gmailSyncSince
+let trial
+const trialLifetime=20*60_000
+const ruleSignature=()=>JSON.stringify(state.sources.map(({ id,enabled,senders,subjects })=>({ id,enabled,senders,subjects })))
+function currentTrial() {
+  if (trial?.expires<=Date.now()) trial=undefined
+  return trial
+}
+setInterval(currentTrial,60_000).unref()
+
+function trialView() {
+  const job=currentTrial()
+  if (!job) return null
+  const { id,status,started,expires,sources,rows }=job
+  return { id,status,started,expires,sources,rows:status==='running'?[]:rows }
+}
+
+function startTrial(input) {
+  requireInput(currentTrial()?.status!=='running','已有 Gmail 試跑進行中')
+  if (real) requireInput(state.refresh,'請先連線 Gmail')
+  const replay=replayInput(input,state.sources,localDate())
+  const started=new Date()
+  const window=syncInterval(null,started.getTime(),replay)
+  requireInput(window.until-window.from<=93*86400_000,'每次可試跑最多 93 天')
+  const sources=state.sources.slice()
+  const targets=sources.filter(source=>source.enabled && (!replay.source || source.id===replay.source))
+  const job={ id:randomUUID(),status:'running',started:started.toISOString(),expires:started.getTime()+trialLifetime,
+    rules:ruleSignature(),sources:targets.map(source=>sourceStats(source,window)),rows:[],changes:new Map() }
+  const baseline={ messages:{ ...state.messages } }
+  trial=job
+  void (async()=>{
+    let access,connectionError,candidates=0,bytes=0
+    if (real) {
+      try {
+        access=(await token(config,{ grant_type:'refresh_token',refresh_token:state.refresh })).access_token
+        requireInput(access,'Gmail 授權失效')
+      } catch (error) { connectionError=error }
+    }
+    const collect=message=>{
+      bytes+=Buffer.byteLength(message.body)
+      requireInput(bytes<=backupLimit,'通知內容超出試跑容量，請縮短日期範圍')
+      const { outcome,record }=planIngest(baseline,message,parserFor(message.source))
+      const summary={ source:record.source,subject:record.subject,received:record.received,outcome }
+      if (outcome==='failed') summary.error=record.retryError || record.error
+      else {
+        summary.transactions=record.parsed.transactions.map(({ title,day,amount,currency,kind })=>({ title,day,amount,currency,kind }))
+        if (record.parsed.bill) {
+          const { period,due,amount,currency }=record.parsed.bill
+          summary.bill={ period,due,amount,currency }
+        }
+        if (outcome!=='unchanged') job.changes.set(record.id,{ before:baseline.messages[record.id],record })
+      }
+      job.rows.push(summary)
+      return outcome
+    }
+    const checkCandidate=()=>{
+      requireInput(Date.now()<job.expires,'試跑逾時，請縮短日期範圍')
+      requireInput(++candidates<=1000,'候選通知超過 1,000 封，請縮短日期範圍')
+    }
+    for (const [index,source] of targets.entries()) {
+      const stats=job.sources[index]
+      stats.state='running'
+      try {
+        if (connectionError) throw connectionError
+        if (real) await syncSource(source,access,collect,{
+          window,stats,matches:(sender,subject)=>matchesSource(source,sender,subject,sources),checkCandidate,
+          checkPage:()=>requireInput(Date.now()<job.expires,'試跑逾時，請縮短日期範圍')
+        })
+        else runDemoSource(source,window,stats,collect,sources,checkCandidate)
+        stats.state=stats.failed || stats.ambiguous?'issues':'completed'
+      } catch (error) {
+        stats.state='error'
+        stats.error=String(error.message || '無法完成試跑').slice(0,300)
+      }
+    }
+    const failed=job.sources.some(source=>source.state==='error')
+    job.status=failed?'error':'ready'
+    if (failed) job.changes.clear()
+    job.expires=Date.now()+trialLifetime
+  })()
+  return trialView()
+}
+
+function confirmTrial(input) {
+  const job=currentTrial()
+  requireInput(job && job.id===input.id,'試跑已過期，請重新掃描')
+  if (job.status==='confirmed') return
+  requireInput(job.status==='ready' && input.confirm===true,'請完成並確認試跑結果')
+  requireInput(!pending,'同步進行中，請稍後確認匯入')
+  requireInput(job.rules===ruleSignature(),'來源規則已變更，請重新試跑')
+  const messages={ ...state.messages }
+  for (const [id,{ before,record }] of job.changes) {
+    requireInput(isDeepStrictEqual(messages[id],before),'通知紀錄已變更，請重新試跑')
+    messages[id]=record
+  }
+  const settings=gmailNeedsPreview()?{ gmailSyncSince:job.started,autoSync:input.autoSync===true }:{}
+  const run={ id:job.id,kind:'trial',started:job.started,finished:new Date().toISOString(),status:'completed',sources:job.sources }
+  if (run.sources.some(source=>source.state==='issues')) run.status='issues'
+  persist({ messages,...settings,syncRuns:[run,...(state.syncRuns || [])].slice(0,40) })
+  job.status='confirmed'
+  job.changes.clear()
+}
+
+function restorePlan(input) {
+  const backup=input.id===undefined?input.backup:JSON.parse(backups.read(input.id))
+  const plan=mergeBackup(state,backup,mode)
+  const baseline=createBackup(state,mode,new Date(0))
+  return { ...plan,revision:hash(JSON.stringify([baseline,backup])).toString('hex') }
+}
 const secure = config.origin?.startsWith('https:') ? '; Secure' : ''
 const cookie = (name,value,seconds) => name + '=' + value + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + seconds + secure
 const random = () => randomBytes(32).toString('base64url')
@@ -661,7 +784,8 @@ function snapshot() {
     cashflow:cashflowView(view,accounts,installments,state.cashGoals,today,schedules),installments,
     schedules:{ rules:schedules.schedules,occurrences:schedules.occurrences },wealth:holdingsView(state), pushKey:push?.publicKey || null, alerts:alertsView(today,view,reports,sources),
     categoryRules:sortedRules(state.categoryRules), ...recurringView(view.transactions,state.subscriptions,today), currencies:Object.keys(zones), categories,
-    demo:!real, connected:!real || Boolean(state.refresh), today
+    demo:!real, connected:!real || Boolean(state.refresh), autoSync:!real || state.autoSync!==false,
+    gmailNeedsPreview:gmailNeedsPreview(),today
   }
 }
 
@@ -699,12 +823,13 @@ const server = createServer(async (request,response) => {
         if (!user.email_verified || user.email?.toLowerCase() !== config.owner || (state.owner && state.owner !== user.sub)) return redirect(response,'/?auth=owner')
         if (!grant.refresh_token && !state.refresh) return redirect(response,'/?auth=failed')
         const sid = random()
+        if (!state.refresh) state.autoSync=false
         state.owner = user.sub
         state.refresh = grant.refresh_token || state.refresh
         state.session = { value:hash(sid).toString('hex'), expiry:Date.now()+30*86400_000 }
         save()
         response.setHeader('Set-Cookie',[cookie('br_session',sid,30*86400),cookie('br_oauth','',0)])
-        runSync('startup').catch(error => console.error('Initial sync failed:',error.message))
+        if (state.autoSync!==false) runSync('startup').catch(error => console.error('Login sync failed:',error.message))
         return redirect(response,'/')
       } catch (error) {
         console.error('OAuth failed:',error.message)
@@ -715,6 +840,18 @@ const server = createServer(async (request,response) => {
       if (!authorized) return data(response,{ login:true },401)
       if (request.method === 'GET' && path === '/api/dashboard') return data(response,snapshot())
       if (request.method === 'GET' && path === '/api/sync-history') return data(response,{ runs:state.syncRuns || [],sources:sourceViews() })
+      if (request.method === 'GET' && path === '/api/gmail-trial') return data(response,{ trial:trialView() })
+      if (request.method === 'GET' && path === '/api/source-coverage') {
+        const today=localDate().slice(0,7),month=url.searchParams.get('month') || today
+        requireInput(monthPattern.test(month) && month<=today,'請選擇有效的月份')
+        return data(response,sourceCoverage(state,ledger(state).bills,month))
+      }
+      if (request.method === 'GET' && path === '/api/backups') return data(response,{ versions:backups.list() })
+      if (request.method === 'GET' && path === '/api/backup-version') {
+        const id=url.searchParams.get('id')
+        const backup=backups.read(id)
+        return download(response,'bill-radar-'+id+'.json','application/json',backup)
+      }
       if (request.method === 'GET' && path === '/api/alerts') return data(response,{ alerts:alertsView() })
       if (request.method === 'GET' && path === '/api/import-template.csv') {
         return download(response,'bill-radar-import-template.csv','text/csv','\uFEFF交易日期,交易說明,類型,分類,金額,幣別,卡片末四碼\r\n')
@@ -757,7 +894,7 @@ const server = createServer(async (request,response) => {
       }
       if (request.method !== 'POST') return data(response,{ error:'找不到此功能' },404)
       if (request.headers['sec-fetch-site'] === 'cross-site' || (real && request.headers.origin !== config.origin) || !request.headers['content-type']?.startsWith('application/json')) return data(response,{ error:'要求無效' },403)
-      const limit=path==='/api/restore'?backupLimit:path.startsWith('/api/import/')?importRequestLimit:path==='/api/source-preview'?512*1024:8192
+      const limit=['/api/restore','/api/restore-preview'].includes(path)?backupLimit:path.startsWith('/api/import/')?importRequestLimit:path==='/api/source-preview'?512*1024:8192
       const input = await readInput(request,limit)
       if (path === '/api/import/columns') return data(response,describeCsv(input.csv))
       if (path === '/api/import/preview') return data(response,{ ...previewCsv(input.csv,ledger(state).transactions,localDate(),input.mapping),attempt:randomUUID() })
@@ -781,14 +918,35 @@ const server = createServer(async (request,response) => {
       if (path === '/api/sync-replay') {
         if (pending) return data(response,{ error:'另一個同步正在進行，請稍後再重跑' },409)
         const replay=replayInput(input,state.sources,localDate())
-        if (real) requireInput(state.refresh,'請先連線 Gmail')
+        if (real) requireInput(state.refresh && !gmailNeedsPreview(),'請先完成 Gmail 試跑及確認匯入')
         runSync('replay',replay).catch(error=>console.error('Replay failed:',error.message))
         return data(response,snapshot(),202)
+      }
+      if (path === '/api/gmail-trial') return data(response,{ trial:startTrial(input) },202)
+      if (path === '/api/gmail-trial/confirm') {
+        confirmTrial(input)
+        return data(response,snapshot())
+      }
+      if (path === '/api/gmail-auto-sync') {
+        requireInput(real && state.refresh && !gmailNeedsPreview() && typeof input.enabled==='boolean','請先完成 Gmail 試跑及確認匯入')
+        persist({ autoSync:input.enabled })
+        return data(response,snapshot())
+      }
+      if (path === '/api/backups') {
+        backups.save(state,'manual')
+        return data(response,{ versions:backups.list() },201)
+      }
+      if (path === '/api/restore-preview') {
+        const { revision,added,retained,sections }=restorePlan(input)
+        return data(response,{ revision,added,retained,sections })
       }
       if (path === '/api/restore') {
         requireInput(input.confirm === true,'請確認要合併還原備份')
         if (pending) return data(response,{ error:'同步進行中，請稍後再還原' },409)
-        const { combined,added,retained } = mergeBackup(state,input.backup,mode)
+        const { combined,added,retained,revision }=restorePlan(input)
+        if (input.id!==undefined || input.revision!==undefined) {
+          requireInput(input.revision===revision,'帳務或備份內容已變更，請重新預覽')
+        }
         persist({ ...combined,sources:configuredSources(combined.sourceSettings) })
         return data(response,{ ...snapshot(), restore:{ added,retained } })
       } else if (path === '/api/transaction') {
@@ -847,6 +1005,7 @@ const server = createServer(async (request,response) => {
         if (pending) return data(response,{ error:'請等目前同步完成，再更新來源規則' },409)
         saveSourceSettings(input)
       } else if (path === '/api/sync') {
+        requireInput(!gmailNeedsPreview(),'請先完成 Gmail 試跑及確認匯入')
         requireInput(state.sources.some(item=>item.enabled),'請先啟用至少一個同步來源')
         await runSync('manual')
       } else if (path === '/api/retry') {
