@@ -1,0 +1,21 @@
+[
+  {
+    "id": "bank",
+    "name": "我的銀行",
+    "initial": "銀",
+    "type": "bank",
+    "cardName": "主力信用卡",
+    "coverage": "信用卡消費、銀行入帳與電子帳單",
+    "senders": ["alerts@bank.example"],
+    "subjects": ["消費通知", "入帳通知", "電子帳單"]
+  },
+  {
+    "id": "wallet",
+    "name": "我的電子支付",
+    "initial": "PAY",
+    "type": "wallet",
+    "coverage": "付款與退款通知",
+    "senders": ["alerts@wallet.example"],
+    "subjects": ["付款通知", "退款通知"]
+  }
+]
