@@ -44,7 +44,7 @@ export function sourceCoverage(state,bills,month) {
     source:source.id,enabled:source.enabled,coverage:source.coverage,coverageTypes:source.coverageTypes,
     lastSync:source.lastSync,error:source.error,received:0,failed:0,
     kinds:Object.fromEntries([...coverageKinds,'unclassified'].map(kind=>[kind,0])),
-    bills:{ total:0,summaryOnly:0,withDetails:0,matched:0,backfilled:0,review:0 }
+    bills:{ total:0,summaryOnly:0,withDetails:0,matched:0,backfilled:0,review:0,ignored:0 }
   }]))
   for (const record of Object.values(state.messages)) {
     const entry=totals.get(record.source)

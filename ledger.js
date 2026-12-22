@@ -163,11 +163,15 @@ export function ledger(state) {
     if (options.length) review.push({ type:'duplicate', entry, options })
   }
 
-  const billDayMatches = (line, notice) => !notice.statement && compatible(line,notice) && line.day === notice.day && line.card === notice.card
+  const strongStatementMatches=new Set()
   const statementOptions = new Map(statements.map(line => {
-    const exactOptions = [...groups.entries()].filter(([,group]) => group.some(notice => billDayMatches(line,notice) && exact(line,notice)))
-    const options = exactOptions.length ? exactOptions : [...groups.entries()].filter(([,group]) => group.some(notice => billDayMatches(line,notice) && merchant(line.title) === merchant(notice.title)))
-    return [line.id, options]
+    const plausible=notice=>!notice.statement && compatible(line,notice) && line.day===notice.day
+    const candidates=[...groups.entries()].filter(([,group])=>group.some(plausible))
+    const exactOptions=candidates.filter(([,group])=>group.some(notice=>plausible(notice) && exact(line,notice)))
+    const merchantOptions=candidates.filter(([,group])=>group.some(notice=>plausible(notice) && line.card===notice.card &&
+      merchant(line.title)===merchant(notice.title)))
+    if (exactOptions.length || merchantOptions.length) strongStatementMatches.add(line.id)
+    return [line.id,exactOptions.length?exactOptions:merchantOptions.length?merchantOptions:candidates]
   }))
   const covered = new Map()
   const applyEvidence = (line, target) => {
@@ -187,11 +191,12 @@ export function ledger(state) {
     const allOptions = statementOptions.get(line.id)
     if (allOptions.some(([,group]) => group.includes(line))) continue
     const options = allOptions.filter(([key]) => !covered.get(line.mail)?.has(key))
-    if (decision === 'add' || !allOptions.length) {
+    if (decision === 'add' || (!decision && !allOptions.length)) {
       groups.set(line.id,[line])
       continue
     }
-    const unique = options.length === 1 && statements.filter(candidate => candidate.mail === line.mail &&
+    const unique = strongStatementMatches.has(line.id) && options.length === 1 && statements.filter(candidate => candidate.mail === line.mail &&
+      strongStatementMatches.has(candidate.id) &&
       !state.statementDecisions?.[candidate.id] && statementOptions.get(candidate.id).some(([key]) => key === options[0][0])).length === 1
     if (unique && !decision) applyEvidence(line,options[0])
     else review.push({ type:'statement', entry:line, options:options.map(([,group]) => group[0]) })
@@ -251,7 +256,13 @@ export function ledger(state) {
     const net = rows.reduce((sum,row) => sum + (row.kind === 'expense' ? row.amount : row.kind === 'refund' ? -row.amount : 0),0)
     bill.reconciliation = {
       net, difference:bill.amount-net,
-      rows:rows.map(row => ({ id:row.id, day:row.day, title:row.title, kind:row.kind, amount:row.amount, type:row.statementType || '', transactionId:linked.get(row.id), status:!linked.has(row.id) ? 'review' : linked.get(row.id) === row.id ? 'backfilled' : 'matched' })),
+      rows:rows.map(row => {
+        const decision=state.statementDecisions?.[row.id]
+        const transactionId=linked.get(row.id)
+        const status=decision==='ignore'?'ignored':!transactionId?'review':transactionId===row.id?'backfilled':'matched'
+        return { id:row.id,day:row.day,title:row.title,kind:row.kind,amount:row.amount,type:row.statementType || '',transactionId,status,
+          ...(decision?{ reviewed:true }:{}) }
+      }),
       unmatched:bill.start ? transactions.filter(entry => entry.day >= bill.start && entry.day <= bill.end && entry.currency === bill.currency &&
         entry.card === bill.card && ['expense','refund'].includes(entry.kind) && entry.evidence.some(item => !item.statement && (item.source === bill.source || isLocalSource(item.source))) &&
         !entry.evidence.some(item => item.statement && item.id === bill.mail)).map(({ id, day, title, amount, kind }) => ({ id,day,title,amount,kind })) : []

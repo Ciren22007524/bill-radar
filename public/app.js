@@ -531,7 +531,7 @@ async function showCoverage(period=current()) {
           ['當月郵件',source.received || '無紀錄'],['解析異常',source.failed],
           ...Object.entries(source.kinds).map(([kind,count])=>[coverageLabels[kind] || '待分類入帳',count]),
           ['當期帳單',source.bills.total || '無紀錄'],['僅帳單總額',source.bills.summaryOnly],['附帳單明細',source.bills.withDetails],
-          ['明細已配對',source.bills.matched],['明細已補登',source.bills.backfilled],['明細待核對',source.bills.review]])+
+          ['明細已配對',source.bills.matched],['明細已補登',source.bills.backfilled],['明細待核對',source.bills.review],['明細已略過',source.bills.ignored]])+
         (source.scan.rulesChanged?'<p class="coverage-note">來源規則已更新，請依目前規則補抓。</p>':'')+
         source.scan.gaps.map(({ from,to })=>'<div class="section-actions"><span>'+esc(from===to?from:from+' 至 '+to)+'</span>'+
           (source.enabled && !model.gmailNeedsPreview?actionButton('fill-scan-gap','補抓這段日期',[source.source,from,to,period].join('/')):'')+'</div>').join('')+
@@ -1623,7 +1623,7 @@ function subscriptionForm(id='') {
 function reconciliation(bill) {
   const detail=bill.reconciliation
   if (!detail) return ''
-  const labels={ matched:'已配對', backfilled:'已補登', review:'待核對' }
+  const labels={ matched:'已配對', backfilled:'已補登', review:'待核對',ignored:'已略過' }
   const line = (row,target,state) => '<'+(target?'button type="button" class="statement-row" '+target:'div class="statement-row"')+
     '><span><strong>'+esc(row.title)+'</strong><small>'+row.day+(row.type?' · '+esc(row.type):row.kind==='refund'?' · 退款':'')+'</small></span><strong>'+
     fullMoney(row.kind==='refund'?-row.amount:row.amount,bill.currency)+'</strong><em class="bill-status '+(state==='待核對'?'payment-soon':'')+'">'+state+'</em></'+(target?'button':'div')+'>'
@@ -1633,7 +1633,8 @@ function reconciliation(bill) {
     '<div class="statement-table">'+detail.rows.map(row=>{
       const index=model.review.findIndex(item=>item.type==='statement' && item.entry.id===row.id)
       const target=row.transactionId?'data-action="transaction" data-id="'+esc(row.transactionId)+'"':index>=0?'data-action="review" data-id="'+index+'"':''
-      return line(row,target,labels[row.status])
+      return line(row,target,labels[row.status])+(row.reviewed?'<div class="section-actions">'+
+        actionButton('reset-statement-review','重新核對 '+esc(row.title),row.id)+'</div>':'')
     }).join('')+'</div>'+
     (bill.start?'<h3>結帳區間內未配對的交易</h3>'+(detail.unmatched.length?
       '<div class="statement-table">'+detail.unmatched.map(row=>line(row,'data-action="transaction" data-id="'+esc(row.id)+'"','未列入')).join('')+'</div>':'<p>目前沒有未配對的交易。</p>'):
@@ -1688,7 +1689,7 @@ async function previewStatementUpload(form,file) {
     if (!form.isConnected || !dialog.open || preview.login) return
     statementUploadPreview={ id,csv,revision:preview.revision }
     const bill=model.bills.find(item=>item.mail===id)
-    const labels={ matched:'已配對',backfilled:'將補登',review:'待核對' }
+    const labels={ matched:'已配對',backfilled:'將補登',review:'待核對',ignored:'已略過' }
     const rows=preview.rows.map(row=>'<div class="statement-row"><span><strong>'+esc(row.title)+'</strong><small>'+esc(row.day)+
       '</small></span><strong>'+fullMoney(row.kind==='refund'?-row.amount:row.amount,bill.currency)+'</strong>'+
       '<em class="bill-status">'+labels[row.status]+'</em></div>').join('')
@@ -1764,7 +1765,10 @@ function showReview(index) {
   const options = item.type==='classification'
     ? '<p>確認這筆入帳的用途。選擇後會重新計算交易月份的收支。</p><div class="dialog-actions">'+choice('transfer','列為轉帳')+choice('income','列為收入','',true)+'</div>'
     : item.type==='statement'
-    ? '<p>帳單明細和下列通知可能指向同一筆交易。確認明細是否需另行補登。</p>'+item.options.map(option=>kv([['可能相同',option.title+' · '+sourceName(option.source)],['日期',option.day],['通知 ID',option.mail]])+'<div class="dialog-actions">'+choice(option.id,'連結這筆交易')+'</div>').join('')+'<div class="dialog-actions">'+choice('add','補登交易','',true)+'</div>'
+    ? (item.options.length?'<p>核對下列候選，可連結到已有的交易。</p>':'<p>目前沒有可連結的交易。確認這筆明細是否需要補登。</p>')+
+      item.options.map(option=>kv([['可能相同',option.title+' · '+sourceName(option.source)],['日期',option.day],['通知 ID',option.mail]])+
+        '<div class="dialog-actions">'+choice(esc(option.id),'連結這筆交易')+'</div>').join('')+
+      '<div class="dialog-actions">'+choice('ignore','略過這筆明細')+choice('add','補登交易','',true)+'</div>'
     : '<p>比對通知後，確認各候選是否為同一筆交易。</p>'+item.options.map(option=>kv([['候選',option.title+' · '+sourceName(option.source)],['日期',option.day],['通知 ID',option.mail]])+'<div class="dialog-actions">'+choice('separate','保留兩筆',option.id)+choice('merge','確認合併',option.id,true)+'</div>').join('')
   dialogContent(item.entry.title,kv([['金額',fullMoney(item.entry.amount,item.entry.currency)],['來源',sourceName(item.entry.source)],['日期',item.entry.day]])+options)
 }
@@ -1877,6 +1881,7 @@ document.addEventListener('click',event=>{
   if (action==='sync-details') showSyncDetails(id)
   if (action==='sync-replay') replayForm()
   if (action==='bill') showBill(id)
+  if (action==='reset-statement-review') mutate('/api/review',{ type:'statement',choice:'reset',id },'已清除手動核對決定')
   if (action==='statement-upload') statementUploadForm(id)
   if (action==='confirm-statement-upload' && statementUploadPreview?.id===id) {
     mutate('/api/statement-csv/commit',statementUploadPreview,'已匯入帳單明細')

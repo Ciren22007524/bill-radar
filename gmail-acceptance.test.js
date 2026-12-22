@@ -146,16 +146,28 @@ test('owner can preview, confirm, reconcile and recover Gmail sync through HTTP'
   const totalBill=messages.get('bill')
   messages.set('summary',{ ...totalBill,attachment:false,body:bill.replace('4829','7315') })
   await replay(range)
-  const supplement={ id:'gmail-summary',csv:'date,description,type,amount,currency\n'+purchaseDay+',補匯項目,expense,30,TWD' }
+  const existing=await post('/api/transaction',{ title:'店名縮寫',day:purchaseDay,amount:'44',kind:'expense',currency:'TWD',category:'其他支出' })
+  const candidate=existing.transactions.find(row=>row.title==='店名縮寫')
+  const supplement={ id:'gmail-summary',csv:'date,description,type,amount,currency\n'+purchaseDay+',補匯項目,expense,30,TWD\n'+
+    purchaseDay+',帳單店名,expense,44,TWD' }
   const preview=await post('/api/statement-csv/preview',supplement)
-  assert.equal(preview.rows[0].status,'backfilled')
-  assert.equal((await dashboard()).bills.find(item=>item.mail===supplement.id).coverage,'total')
+  assert.deepEqual(preview.rows.map(row=>row.status),['backfilled','review'])
+  const summary=async()=>(await dashboard()).bills.find(item=>item.mail===supplement.id)
+  assert.equal((await summary()).coverage,'total')
   await post('/api/statement-csv/commit',{ ...supplement,revision:preview.revision })
-  assert.equal((await dashboard()).bills.find(item=>item.mail===supplement.id).detailSource,'upload')
+  assert.equal((await summary()).detailSource,'upload')
+  const row=preview.rows[1]
+  const action={ type:'statement',id:row.id }
+  await post('/api/review',{ ...action,choice:'ignore' })
+  assert.equal((await summary()).reconciliation.rows[1].status,'ignored')
+  await post('/api/review',{ ...action,choice:'reset' })
+  assert.equal((await summary()).reconciliation.rows[1].status,'review')
+  await post('/api/review',{ ...action,choice:candidate.id })
+  assert.equal((await summary()).reconciliation.rows[1].transactionId,candidate.id)
   await replay(range)
   assert.ok((await dashboard()).transactions.some(item=>item.title==='補匯項目'))
   await post('/api/statement-csv/remove',{ id:supplement.id,confirm:true })
-  assert.equal((await dashboard()).bills.find(item=>item.mail===supplement.id).coverage,'total')
+  assert.equal((await summary()).coverage,'total')
   assert.ok(!(await dashboard()).transactions.some(item=>item.title==='補匯項目'))
 
   messages.set('background',{ sender:bank,subject:'消費通知',received:Date.now(),body:tx('消費','背景通知',200,'background') })

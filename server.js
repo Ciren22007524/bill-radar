@@ -1107,10 +1107,19 @@ export const server = createServer(async (request,response) => {
         const outcome=ingestMessage(batch,record,parserFor(record.source))
         persist(batch,outcome==='updated'?'retry':undefined)
       } else if (path === '/api/review') {
-        const item = ledger(state).review.find(candidate => candidate.type === input.type && candidate.entry.id === input.id)
+        const view=ledger(state)
+        if (input.type==='statement' && input.choice==='reset') {
+          requireInput(Object.hasOwn(state.statementDecisions || {},input.id) &&
+            view.bills.some(bill=>bill.reconciliation?.rows.some(row=>row.id===input.id)),'找不到已核對的帳單明細')
+          const statementDecisions={ ...state.statementDecisions }
+          delete statementDecisions[input.id]
+          persist({ statementDecisions },'review')
+          return data(response,snapshot())
+        }
+        const item = view.review.find(candidate => candidate.type === input.type && candidate.entry.id === input.id)
         if (!item) return data(response,{ error:'這筆資料已處理，請重新整理' },409)
         if (item.type === 'classification' && ['income','transfer'].includes(input.choice)) persist({ classifications:{ ...state.classifications,[item.entry.id]:input.choice } },'review')
-        else if (item.type === 'statement' && (input.choice === 'add' || item.options.some(option => option.id === input.choice))) persist({ statementDecisions:{ ...state.statementDecisions,[item.entry.id]:input.choice } },'review')
+        else if (item.type === 'statement' && (['add','ignore'].includes(input.choice) || item.options.some(option => option.id === input.choice))) persist({ statementDecisions:{ ...state.statementDecisions,[item.entry.id]:input.choice } },'review')
         else if (item.type === 'duplicate' && ['merge','separate'].includes(input.choice) && item.options.some(option => option.id === input.other)) persist({ decisions:{ ...state.decisions,[[item.entry.id,input.other].sort().join('|')]:input.choice } },'review')
         else return data(response,{ error:'核對選項無效' },400)
       } else if (path === '/api/logout' && real) {
