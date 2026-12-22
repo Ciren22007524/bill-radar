@@ -74,7 +74,8 @@ function header() {
     (active==='transactions'?actionButton('new-transaction','補登交易','',true):active==='recurring'?actionButton('new-subscription','新增固定支出','',true):'')+
     (active==='installments'?actionButton('new-installment','新增分期','',true):active==='accounts'?actionButton('new-account','新增帳戶','',true):active==='balance-checks' && model.accounts.accounts.length?actionButton('new-balance-check','新增核對','',true):'')+
     (active==='alerts'?'':alertShortcut())+
-    (model.gmailNeedsPreview?actionButton('gmail-trial','開始 Gmail 試跑','',true):
+    (model.gmailReauthorize?'<a class="button primary" href="/auth/google">重新授權 Gmail</a>':
+      model.gmailNeedsPreview?actionButton('gmail-trial','開始 Gmail 試跑','',true):
       '<button type="button" class="button sync-button" data-action="sync" '+(busy?'disabled aria-busy="true"':'')+'>'+icon('refresh',17)+'<span>'+(busy?'同步中…':'立即同步')+'</span></button>')+'</div></header>'
 }
 function monthControls() {
@@ -474,16 +475,16 @@ function showTrial(trial) {
   const { id,status,sources,rows }=trial
   const counts=sources.map(item=>'<section class="sync-run-source"><h3>'+esc(sourceName(item.source))+'</h3>'+
     kv([['郵件日期',item.from+' 至 '+item.to],['狀態',runStates[item.state]],['讀取',item.read],
-      ['新增',item.added],['更新',item.updated],['相同',item.unchanged],['解析失敗',item.failed],
+      ['新增',item.added],['更新',item.updated],['相同',item.unchanged],['解析失敗',item.failed],['帳單附件異常',item.detailIssues || 0],
       ['略過',item.skipped],['其中規則衝突',item.ambiguous]])+
     (item.error?'<p class="issue-message">'+esc(item.error)+'</p>':'')+'</section>').join('')
   const outcomes={ added:'新增',updated:'更新',unchanged:'相同',failed:'解析失敗' }
   const details=rows.length?'<details><summary>查看 '+rows.length+' 封候選通知</summary>'+rows.map(row=>
     '<section class="sync-run-source"><h3>'+esc(row.subject || '無主旨')+'</h3><p>'+esc(sourceName(row.source))+' · '+syncDate(row.received)+' · '+outcomes[row.outcome]+'</p>'+
-    (row.error?'<p class="issue-message">'+esc(row.error)+'</p>':'')+
+    (row.error || row.bill?.detailIssue?'<p class="issue-message">'+esc(row.error || row.bill.detailIssue)+'</p>':'')+
     kv([...(row.transactions || []).map(tx=>[esc(tx.day+' · '+tx.title),fullMoney(tx.amount,tx.currency)]),
       ...(row.bill?[[esc(row.bill.period+' 期 · 截止 '+row.bill.due),fullMoney(row.bill.amount,row.bill.currency)]]:[])])+'</section>').join('')+'</details>':''
-  const controls=status==='ready'?'<form class="editor" data-form="confirm-trial" data-id="'+esc(id)+'"><p>匯入後，首頁會依對帳規則更新。解析失敗的通知可調整規則後再試跑。</p>'+
+  const controls=status==='ready'?'<form class="editor" data-form="confirm-trial" data-id="'+esc(id)+'"><p>匯入後，首頁會依對帳規則更新。解析失敗的原通知會保存在來源頁，供你修正格式後重新處理。</p>'+
     (model.gmailNeedsPreview?'<label class="editor-check"><input type="checkbox" name="autoSync"><span>從本次試跑開始時間起，每 10 分鐘同步新通知</span></label>':'')+
     '<div class="dialog-actions">'+actionButton('new-trial','另選日期')+submitLabel('確認匯入')+'</div></form>':
     status==='running'?'<p id="trial-running" role="status">掃描中。關閉視窗後可回來查看進度。</p>':
@@ -579,7 +580,7 @@ function showSyncDetails(id) {
   if (!run) return
   const rows=run.sources.map(item=>'<section class="sync-run-source"><h3>'+esc(sourceName(item.source))+'</h3>'+
     kv([['郵件日期',item.from+' 至 '+item.to],['狀態',runStates[item.state]],['讀取',String(item.read)],
-      ['新增',String(item.added)],['更新',String(item.updated)],['相同紀錄',String(item.unchanged)],['略過',String(item.skipped)],['其中為多來源規則衝突',String(item.ambiguous || 0)],['解析失敗',String(item.failed)]])+
+      ['新增',String(item.added)],['更新',String(item.updated)],['相同紀錄',String(item.unchanged)],['略過',String(item.skipped)],['其中為多來源規則衝突',String(item.ambiguous || 0)],['解析失敗',String(item.failed)],['帳單附件異常',String(item.detailIssues || 0)]])+
     (item.error?'<p class="issue-message">'+esc(item.error)+'</p>':'')+'</section>').join('')
   dialogContent(runKinds[run.kind]+' · '+runStates[run.status],'<p>'+syncDate(run.started)+(run.finished?' 至 '+syncDate(run.finished):'')+
     '</p>'+rows+'<p>「讀取」包括經過寄件者、主旨與日期檢查的候選郵件。相同紀錄保持原郵件識別碼。</p>')
@@ -618,13 +619,16 @@ async function refreshSyncHistory() {
 }
 
 function sourcesPage() {
-  const status=model.demo?'示範資料 · Gmail 尚未連線':model.gmailNeedsPreview?'Gmail 已連線 · 等待首次試跑':model.autoSync?'Gmail 已連線 · 每 10 分鐘自動同步':'Gmail 已連線 · 背景同步已暫停'
+  const status=model.demo?'示範資料 · Gmail 尚未連線':model.gmailReauthorize?'Gmail 授權已失效':model.gmailNeedsPreview?
+    'Gmail 已連線 · 等待首次試跑':model.autoSync?'Gmail 已連線 · 每 10 分鐘自動同步':'Gmail 已連線 · 背景同步已暫停'
+  const auth=new URLSearchParams(location.search).get('auth')
   return '<div class="sources-page"><section class="panel main-panel"><div class="panel-head"><div><h2>同步來源</h2><p>'+status+'</p></div>'+link('source-tools','來源設定與試解析')+'</div>'+sourceActions()+
+    (!model.demo && auth?'<p class="issue-message">'+(auth==='owner'?'請使用設定的擁有者帳號。':'Gmail 授權未完成，請重新授權。')+'</p>':'')+
     model.sources.map(source=>'<article class="source-detail">'+sourceRow(source,true)+
       (source.error?'<p class="issue-message">'+icon('warning',16)+esc(source.error)+'</p>':'')+
       source.failures.map(entry=>'<div class="issue-message">'+icon('warning',16)+'<span>'+esc(entry.subject)+' · '+esc(entry.error)+(entry.retained?' · 保留上次解析結果':'')+'</span><button class="button" data-action="retry" data-id="'+esc(entry.id)+'">重新處理</button></div>').join('')+
       (source.type==='wallet'?'<p class="coverage-note">錢包餘額付款須有電子支付的個別通知才會列入。</p>':'')+'</article>').join('')+
-    (!model.demo?'<button class="button logout" data-action="logout">登出工作區</button>':'')+'</section><section class="panel main-panel"><div class="panel-head"><div><h2>待核對</h2><p>'+model.review.length+' 筆需要確認</p></div><span class="minor-icon">'+icon('warning',19)+'</span></div>'+
+    (!model.demo?'<div class="section-actions"><a class="button" href="/auth/google">重新授權 Gmail</a><button class="button logout" data-action="logout">登出工作區</button></div>':'')+'</section><section class="panel main-panel"><div class="panel-head"><div><h2>待核對</h2><p>'+model.review.length+' 筆需要確認</p></div><span class="minor-icon">'+icon('warning',19)+'</span></div>'+
     (model.review.length?model.review.map((item,index)=>'<button class="review-row" data-action="review" data-id="'+index+'"><span class="transaction-icon peach">'+icon('warning',18)+'</span><span><strong>'+esc(item.entry.title)+'</strong><small>'+esc(sourceName(item.entry.source))+' · '+({ classification:'入帳用途待分類', duplicate:'可能重複的通知', statement:'帳單明細待比對' })[item.type]+'</small></span><strong>'+fullMoney(item.entry.amount,item.entry.currency)+'</strong>'+icon('right',16)+'</button>').join(''):blank('check','所有交易均已核對','需要確認的交易會在這裡顯示。'))+'</section>'+
     '<section class="panel main-panel data-panel"><div class="panel-head"><div><h2>匯出與備份</h2><p>匯出交易，或合併還原相同來源設定的帳務備份。</p></div><span class="minor-icon">'+icon('shield',19)+'</span></div>'+
     '<div class="section-actions"><a class="button" href="/api/export.csv" download>匯出全部交易 CSV</a><a class="button" href="/api/backup" download>下載 JSON 備份</a>'+
@@ -649,6 +653,7 @@ function dialogContent(title,content) {
 }
 dialog.addEventListener('close',()=>{
   restoreSelection=undefined
+  statementUploadPreview=undefined
   if (focusReturn?.isConnected) focusReturn.focus()
 })
 dialog.addEventListener('click',event=>{ if (event.target===dialog) dialog.close() })
@@ -991,7 +996,7 @@ function accountsPage() {
 async function showTransactionHistory(id) {
   dialogContent('交易異動','<p id="history-loading" role="status">讀取異動紀錄…</p>')
   const loading=dialog.querySelector('#history-loading')
-  const reasons={ manual:'手動編輯',rule:'規則變更',batch:'批次整理',csv:'CSV 匯入或撤銷',review:'手動核對',
+  const reasons={ manual:'手動編輯',rule:'規則變更',batch:'批次整理',csv:'CSV 匯入或撤銷',review:'手動核對','statement-upload':'上傳帳單明細',
     sync:'郵件同步',replay:'郵件重跑',trial:'試跑後匯入',retry:'重新處理郵件',restore:'備份還原' }
   const fields={
     amount:['金額',row=>fullMoney(row.amount,row.currency)],
@@ -1411,15 +1416,18 @@ function showImportPreview(preview,mapping,templateId='') {
     actionButton('import-csv','重新選檔')+actionButton('map-csv','對應欄位')+(counts.ready+counts.duplicate?submitLabel('確認匯入'):'')+'</div></form>')
 }
 
+async function readCsvText(file) {
+  const bytes=await file.arrayBuffer()
+  try { return new TextDecoder('utf-8',{ fatal:true }).decode(bytes) }
+  catch { return new TextDecoder('big5',{ fatal:true }).decode(bytes) }
+}
+
 async function previewImport(file,form) {
   if (!file?.size || file.size>256*1024) { notify('請選擇 256 KB 以內的 CSV'); return }
   const submit=form.querySelector('[type="submit"]')
   submit.disabled=true
   try {
-    const bytes=await file.arrayBuffer()
-    let csv
-    try { csv=new TextDecoder('utf-8',{ fatal:true }).decode(bytes) }
-    catch { csv=new TextDecoder('big5',{ fatal:true }).decode(bytes) }
+    const csv=await readCsvText(file)
     const info=await api('/api/import/columns',{ csv })
     if (!form.isConnected || !dialog.open) return
     if (info.login) { model=info; dialog.close(); render(); return }
@@ -1641,11 +1649,16 @@ function showBill(id) {
     ['繳款狀態',paymentLabel(bill)+(isPaid?(manual?' · 手動標記':' · 繳款通知'):'')],
     ...(isPaid?[['繳款紀錄日',date]]:[]),...(mail?[['繳款通知 ID',mail]]:[]),
     ['涵蓋範圍',bill.coverage==='details'?'包含 '+bill.count+' 筆帳單明細':'僅帳單總額，明細涵蓋依交易通知'],
+    ...(bill.detailSource==='csv'?[['明細來源','郵件 CSV 附件']]:[]),
+    ...(bill.detailSource==='upload'?[['明細來源','手動上傳 CSV']]:[]),
     ['來源',sourceName(bill.source)],['郵件 ID',bill.mail]]
   const reminder=['soon','pending'].includes(state)?'<a class="button" href="/api/reminder.ics?bill='+encodeURIComponent(bill.key)+'" download>'+icon('calendar',16)+'下載日曆提醒</a>':''
   dialogContent(cardName(bill),kv(rows)+
+    (bill.detailIssue?'<p class="issue-message">'+esc(bill.detailIssue)+(bill.coverage==='details'?' · 顯示上次讀取的明細':'')+'</p>':'')+
     (noticeCandidates>1?'<p class="issue-message">有多封可能的繳款通知，請確認實際繳款狀態。</p>':'')+
     '<div class="dialog-actions">'+reminder+
+      (bill.coverage==='total' || bill.detailSource==='upload'?actionButton('statement-upload',bill.detailSource==='upload'?'更換明細 CSV':'上傳明細 CSV',id):'')+
+      (bill.detailSource==='upload'?actionButton('remove-statement-upload','移除上傳明細',id):'')+
       (isPaid?actionButton(manual?'bill-auto':'bill-open',manual?'取消手動標記':'標記待繳',bill.key):
       state==='no-due'?'':actionButton('bill-paid','標記已繳',bill.key,true))+
       (bill.paymentStatus.overridden?actionButton('bill-auto','恢復依通知判斷',bill.key):'')+'</div>'+
@@ -1653,6 +1666,41 @@ function showBill(id) {
     (bill.reconciliation?.rows.some(row=>row.type==='分期')?'<div class="dialog-actions">'+bill.reconciliation.rows.filter(row=>row.type==='分期')
       .map(row=>actionButton('plan-bill-row','規劃分期 · '+esc(row.title),row.id)).join('')+'</div>':''))
 }
+let statementUploadPreview
+function statementUploadForm(id) {
+  const bill=model.bills.find(item=>item.mail===id)
+  if (!bill) return
+  dialogContent('上傳帳單明細',kv([['帳單期別',prettyMonth(bill.period)],['卡片末四碼',bill.card],['幣別',bill.currency]])+
+    '<p>CSV 須包含交易日期、交易說明、類型、金額與幣別。可用同一期帳單的銀行匯出資料。</p>'+
+    '<form class="editor" data-form="statement-upload" data-id="'+esc(id)+'"><label><span>選擇明細 CSV</span>'+
+    '<input type="file" name="csv" accept=".csv,text/csv" required></label>'+
+    '<div class="dialog-actions">'+actionButton('bill','返回帳單',id)+submitLabel('預覽帳單對帳')+'</div></form>')
+}
+
+async function previewStatementUpload(form,file) {
+  if (!file?.size || file.size>256*1024) { notify('請選擇 256 KB 以內的 CSV'); return }
+  const submit=form.querySelector('[type="submit"]')
+  submit.disabled=true
+  try {
+    const { id }=form.dataset
+    const csv=await readCsvText(file)
+    const preview=await api('/api/statement-csv/preview',{ id,csv })
+    if (!form.isConnected || !dialog.open || preview.login) return
+    statementUploadPreview={ id,csv,revision:preview.revision }
+    const bill=model.bills.find(item=>item.mail===id)
+    const labels={ matched:'已配對',backfilled:'將補登',review:'待核對' }
+    const rows=preview.rows.map(row=>'<div class="statement-row"><span><strong>'+esc(row.title)+'</strong><small>'+esc(row.day)+
+      '</small></span><strong>'+fullMoney(row.kind==='refund'?-row.amount:row.amount,bill.currency)+'</strong>'+
+      '<em class="bill-status">'+labels[row.status]+'</em></div>').join('')
+    dialogContent('預覽帳單對帳','<p>'+esc(file.name)+'</p>'+kv([
+      ['明細淨額',fullMoney(preview.net,bill.currency)],['應繳與明細差額',fullMoney(preview.difference,bill.currency)]
+    ])+'<div class="statement-table">'+rows+'</div><div class="dialog-actions">'+actionButton('statement-upload','重新選檔',id)+
+      actionButton('confirm-statement-upload','確認匯入明細',id,true)+'</div>')
+  } catch (error) {
+    notify(error instanceof TypeError?'請使用 UTF-8 或 Big5 編碼的 CSV':error.message)
+  } finally { submit.disabled=false }
+}
+
 let restoreSelection
 const backupSections={
   messages:'來源通知',manual:'補登與匯入交易',edits:'交易更正',decisions:'重複通知核對',classifications:'入帳分類',
@@ -1829,6 +1877,14 @@ document.addEventListener('click',event=>{
   if (action==='sync-details') showSyncDetails(id)
   if (action==='sync-replay') replayForm()
   if (action==='bill') showBill(id)
+  if (action==='statement-upload') statementUploadForm(id)
+  if (action==='confirm-statement-upload' && statementUploadPreview?.id===id) {
+    mutate('/api/statement-csv/commit',statementUploadPreview,'已匯入帳單明細')
+  }
+  if (action==='remove-statement-upload') dialogContent('移除上傳明細？',
+    '<p>移除後，只有這份明細提供的補登交易會從帳簿移除。</p><div class="dialog-actions">'+
+    actionButton('bill','返回帳單',id)+actionButton('confirm-remove-statement-upload','確認移除',id,true)+'</div>')
+  if (action==='confirm-remove-statement-upload') mutate('/api/statement-csv/remove',{ id,confirm:true },'已移除上傳明細')
   if (action==='new-transaction' || action==='edit-transaction') transactionForm(id)
   if (action==='reset-transaction') mutate('/api/transaction',{ id, action:'reset' },'已還原來源欄位')
   if (action==='delete-transaction') dialogContent('刪除這筆補登？','<p>這筆交易會從帳務與月度收支移除。</p><div class="dialog-actions">'+actionButton('edit-transaction','返回',id)+actionButton('confirm-delete','確認刪除',id,true)+'</div>')
@@ -1976,6 +2032,7 @@ document.addEventListener('submit',async event=>{
   if (form.dataset.form==='pair-transfer') mutate('/api/account-pair',{ out:form.dataset.id,into:fields.get('into') },'已配對轉帳')
   if (form.dataset.form==='monthly-close') mutate('/api/monthly-close',{ month,digest:model.monthlyCloses[month]?.digest||'',notes:fields.get('notes') },'已記錄本月結帳')
   if (form.dataset.form==='import-file') await previewImport(fields.get('csv'),form)
+  if (form.dataset.form==='statement-upload') await previewStatementUpload(form,fields.get('csv'))
   if (form.dataset.form==='import-mapping') await previewMapping(fields,form)
   if (form.dataset.form==='import-confirm' && csvPreview) {
     const lines=fields.getAll('line').map(Number)

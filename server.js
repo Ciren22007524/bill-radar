@@ -38,6 +38,11 @@ if (real) {
   if (!Array.isArray(configured) || configured.length !== 2 || !['bank','wallet'].every(type => configured.filter(source => source.type === type).length === 1) || new Set(configured.map(source => source.id)).size !== 2 || configured.some(source => !/^[a-z0-9_-]+$/i.test(source.id) || ['manual','csv'].includes(source.id) || !source.name || !source.senders?.length || !source.subjects?.length || source.senders.some(sender => !/^[^\s{}"]+@[^\s{}"]+\.[^\s{}"]+$/.test(sender)))) throw new Error('Configure one bank and one wallet with unique source IDs, sender allowlists, and subject phrases.')
   configured.forEach(source => { source.senders = source.senders.map(sender => sender.toLowerCase()) })
   if (configured.some(source=>!validSourceSettings(sourceDefaults(source)))) throw new Error('Check the deployed finance source address, subject, and coverage settings.')
+  if (configured.some(source=>source.statementCsvSubjects!==undefined && (source.type!=='bank' ||
+    !Array.isArray(source.statementCsvSubjects) || source.statementCsvSubjects.length>25 ||
+    source.statementCsvSubjects.some(phrase=>typeof phrase!=='string' || !phrase.trim() || phrase.length>100)))) {
+    throw new Error('Configure statementCsvSubjects as bank statement subject phrases.')
+  }
 }
 const adapters = new Map()
 if (real) {
@@ -82,6 +87,21 @@ function markSyncError(source,error,started) {
   source.issueSince ||= started
 }
 
+async function gmailAccess() {
+  const refresh=state.refresh
+  requireInput(refresh,'請先連線 Gmail')
+  requireInput(!state.gmailReauthorize,'Gmail 授權已失效，請重新授權')
+  try {
+    const { access_token:access }=await token(config,{ grant_type:'refresh_token',refresh_token:refresh })
+    requireInput(access,'Gmail 未提供存取權杖，請重試')
+    return access
+  } catch (error) {
+    if (!error.authorizationExpired) throw error
+    if (state.refresh===refresh) persist({ gmailReauthorize:true })
+    throw new InputError('Gmail 授權已失效，請重新授權')
+  }
+}
+
 function matchingSources(sources,sender,subject) {
   return sources.filter(item=>{
     const match=sourceMatch(item,sender,subject)
@@ -119,14 +139,12 @@ async function executeSync(run,targets,replay) {
   let connectionError
   if (real) {
     try {
-      requireInput(state.refresh,'請先連線 Gmail')
-      access=(await token(config,{ grant_type:'refresh_token',refresh_token:state.refresh })).access_token
-      requireInput(access,'Gmail 授權失效')
+      access=await gmailAccess()
     } catch (error) { connectionError=error }
   }
   for (const { source,stats,window } of targets) {
     const batch={ messages:{ ...state.messages } }
-    const collect=message=>ingestMessage(batch,message,parserFor(message.source))
+    const collect=message=>ingestMessage(batch,message,parserFor(message.source),new Date(),stats)
     let scans=state.scans
     stats.state='running'
     if (!replay) source.attempt=run.started
@@ -141,7 +159,7 @@ async function executeSync(run,targets,replay) {
         delete source.errorStreak
         delete source.issueSince
       }
-      stats.state=stats.failed || stats.ambiguous?'issues':'completed'
+      stats.state=stats.failed || stats.ambiguous || stats.detailIssues?'issues':'completed'
     } catch (error) {
       stats.state='error'
       stats.error=String(error.message || '無法完成同步').slice(0,300)
@@ -177,10 +195,10 @@ function runSync(kind='scheduled',replay) {
 }
 
 const syncTimer=setInterval(()=>{
-  if (!real || (state.refresh && state.autoSync!==false)) runSync().catch(error=>console.error('Background sync failed:',error.message))
+  if (!real || (state.refresh && !state.gmailReauthorize && state.autoSync!==false)) runSync().catch(error=>console.error('Background sync failed:',error.message))
 },Number(env.BILL_RADAR_SYNC_INTERVAL_MS || 600_000))
 syncTimer.unref()
-if (real && state.refresh && state.autoSync!==false) runSync('startup').catch(error=>console.error('Startup sync failed:',error.message))
+if (real && state.refresh && !state.gmailReauthorize && state.autoSync!==false) runSync('startup').catch(error=>console.error('Startup sync failed:',error.message))
 
 const mode = real ? 'gmail' : 'demo'
 const importRequestLimit = 2 * 1024 * 1024
@@ -199,7 +217,8 @@ const hash = value => createHash('sha256').update(value).digest()
 const gmailNeedsPreview=()=>real && state.autoSync===false && !state.gmailSyncSince
 let trial
 const trialLifetime=20*60_000
-const ruleSignature=()=>JSON.stringify(state.sources.map(({ id,enabled,senders,subjects })=>({ id,enabled,senders,subjects })))
+const ruleSignature=()=>JSON.stringify(state.sources.map(({ id,enabled,senders,subjects,statementCsvSubjects })=>
+  ({ id,enabled,senders,subjects,statementCsvSubjects })))
 const scanRevision=()=>hash(ruleSignature()).toString('hex')
 function currentTrial() {
   if (trial?.expires<=Date.now()) trial=undefined
@@ -232,12 +251,11 @@ function startTrial(input) {
     let access,connectionError,candidates=0,bytes=0
     if (real) {
       try {
-        access=(await token(config,{ grant_type:'refresh_token',refresh_token:state.refresh })).access_token
-        requireInput(access,'Gmail 授權失效')
+        access=await gmailAccess()
       } catch (error) { connectionError=error }
     }
     const collect=message=>{
-      bytes+=Buffer.byteLength(message.body)
+      bytes+=Buffer.byteLength(message.body)+Buffer.byteLength(message.attachment?.text || '')
       requireInput(bytes<=backupLimit,'通知內容超出試跑容量，請縮短日期範圍')
       const { outcome,record }=planIngest(baseline,message,parserFor(message.source))
       const summary={ source:record.source,subject:record.subject,received:record.received,outcome }
@@ -245,11 +263,12 @@ function startTrial(input) {
       else {
         summary.transactions=record.parsed.transactions.map(({ title,day,amount,currency,kind })=>({ title,day,amount,currency,kind }))
         if (record.parsed.bill) {
-          const { period,due,amount,currency }=record.parsed.bill
-          summary.bill={ period,due,amount,currency }
+          const { period,due,amount,currency,detailIssue }=record.parsed.bill
+          summary.bill={ period,due,amount,currency,detailIssue }
+          if (detailIssue) job.sources.find(item=>item.source===record.source).detailIssues++
         }
-        if (outcome!=='unchanged') job.changes.set(record.id,{ before:baseline.messages[record.id],record })
       }
+      if (outcome!=='unchanged') job.changes.set(record.id,{ before:baseline.messages[record.id],record })
       job.rows.push(summary)
       return outcome
     }
@@ -267,7 +286,7 @@ function startTrial(input) {
           checkPage:()=>requireInput(Date.now()<job.expires,'試跑逾時，請縮短日期範圍')
         })
         else runDemoSource(source,window,stats,collect,sources,checkCandidate)
-        stats.state=stats.failed || stats.ambiguous?'issues':'completed'
+        stats.state=stats.failed || stats.ambiguous || stats.detailIssues?'issues':'completed'
       } catch (error) {
         stats.state='error'
         stats.error=String(error.message || '無法完成試跑').slice(0,300)
@@ -297,7 +316,7 @@ function confirmTrial(input) {
   const run={ id:job.id,kind:'trial',started:job.started,finished:new Date().toISOString(),status:'completed',sources:job.sources }
   if (run.sources.some(source=>source.state==='issues')) run.status='issues'
   let scans=state.scans
-  for (const source of job.sources.filter(item=>item.state==='completed')) scans=addScan(scans,source.source,scanRevision(),job.window)
+  for (const source of job.sources) scans=addScan(scans,source.source,scanRevision(),job.window)
   persist({ messages,scans,...settings,syncRuns:[run,...(state.syncRuns || [])].slice(0,40) },job.changes.size?'trial':undefined)
   job.status='confirmed'
   job.changes.clear()
@@ -309,6 +328,23 @@ function restorePlan(input) {
   const baseline=createBackup(state,mode,new Date(0))
   return { ...plan,revision:hash(JSON.stringify([baseline,backup])).toString('hex') }
 }
+
+function planStatementUpload(input) {
+  const bill=ledger(state).bills.find(item=>item.mail===input.id)
+  requireInput(bill && (bill.coverage==='total' || bill.detailSource==='upload'),'此帳單已包含郵件明細，請從來源重新同步')
+  requireInput(typeof input.csv==='string' && Buffer.byteLength(input.csv)<=256*1024,'請選擇 256 KB 內的 CSV')
+  const { period,card,currency }=bill
+  const before=state.messages[bill.mail]
+  const { record }=planIngest(state,{ ...before,statementUpload:{ text:input.csv,period,card,currency } },parserFor(bill.source))
+  requireInput(record.status==='ok' && record.parsed.bill?.detailSource==='upload' && !record.parsed.bill.detailIssue,
+    record.parsed?.bill?.detailIssue || record.retryError || record.error || 'CSV 無法附加至此帳單')
+  const messages={ ...state.messages,[bill.mail]:record }
+  const next=ledger({ ...state,messages }).bills.find(item=>item.mail===bill.mail)
+  const { net,difference,rows }=next.reconciliation
+  const revision=hash(JSON.stringify([before,record.statementUpload,rows])).toString('hex')
+  return { messages,preview:{ revision,net,difference,rows } }
+}
+
 const secure = config.origin?.startsWith('https:') ? '; Secure' : ''
 const cookie = (name,value,seconds) => name + '=' + value + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + seconds + secure
 const random = () => randomBytes(32).toString('base64url')
@@ -725,7 +761,9 @@ function sourceViews() {
   return state.sources.map(({ id,name,initial,type,cardName,coverage,coverageTypes,senders,subjects,enabled,lastSync,error,attempt,errorStreak,issueSince }) => ({
     id,name,initial,type,cardName,coverage,coverageTypes,senders,subjects,enabled,lastSync,error,attempt,errorStreak,issueSince,
     customized:Object.hasOwn(state.sourceSettings || {},id),parser:adapters.has(id)?'custom':'basic',
-    failures:Object.values(state.messages).filter(entry => entry.source === id && (entry.status === 'error' || entry.retryError)).map(({ id,subject,error,retryError }) => ({ id,subject,error:retryError || error,retained:Boolean(retryError) }))
+    failures:Object.values(state.messages).filter(entry => entry.source === id && (entry.status === 'error' || entry.retryError || entry.parsed?.bill?.detailIssue))
+      .map(({ id,subject,error,retryError,parsed }) => ({ id,subject,error:retryError || error || parsed?.bill?.detailIssue,
+        retained:Boolean(retryError),attachmentIssue:Boolean(parsed?.bill?.detailIssue) }))
   }))
 }
 
@@ -807,11 +845,11 @@ function snapshot() {
     schedules:{ rules:schedules.schedules,occurrences:schedules.occurrences },wealth:holdingsView(state), pushKey:push?.publicKey || null, alerts:alertsView(today,view,reports,sources,recurring.subscriptions),
     categoryRules:sortedRules(state.categoryRules), ...recurring, currencies:Object.keys(zones), categories,
     demo:!real, connected:!real || Boolean(state.refresh), autoSync:!real || state.autoSync!==false,
-    gmailNeedsPreview:gmailNeedsPreview(),today
+    gmailNeedsPreview:gmailNeedsPreview(),gmailReauthorize:real && Boolean(state.gmailReauthorize),today
   }
 }
 
-const server = createServer(async (request,response) => {
+export const server = createServer(async (request,response) => {
   response.setHeader('X-Content-Type-Options','nosniff')
   response.setHeader('Referrer-Policy','no-referrer')
   response.setHeader('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'self'; form-action 'self'")
@@ -843,16 +881,20 @@ const server = createServer(async (request,response) => {
         const grant = await token(config,{ grant_type:'authorization_code', code:url.searchParams.get('code'), redirect_uri:config.origin + '/auth/callback', code_verifier:entry.verifier })
         const user = await getProfile(grant.access_token)
         if (!user.email_verified || user.email?.toLowerCase() !== config.owner || (state.owner && state.owner !== user.sub)) return redirect(response,'/?auth=owner')
-        if (!grant.refresh_token && !state.refresh) return redirect(response,'/?auth=failed')
+        if (!grant.refresh_token && (!state.refresh || state.gmailReauthorize)) return redirect(response,'/?auth=failed#sources')
+        if (grant.scope && !grant.scope.split(/\s+/).includes('https://www.googleapis.com/auth/gmail.readonly')) return redirect(response,'/?auth=failed#sources')
         const sid = random()
         if (!state.refresh) state.autoSync=false
         state.owner = user.sub
         state.refresh = grant.refresh_token || state.refresh
+        state.gmailReauthorize=false
         state.session = { value:hash(sid).toString('hex'), expiry:Date.now()+30*86400_000 }
         save()
         response.setHeader('Set-Cookie',[cookie('br_session',sid,30*86400),cookie('br_oauth','',0)])
-        if (state.autoSync!==false) runSync('startup').catch(error => console.error('Login sync failed:',error.message))
-        return redirect(response,'/')
+        if (state.autoSync!==false) Promise.resolve(pending).catch(()=>{}).then(()=>{
+          if (state.autoSync!==false && !state.gmailReauthorize) return runSync('startup')
+        }).catch(error => console.error('Login sync failed:',error.message))
+        return redirect(response,authorized?'/#sources':'/')
       } catch (error) {
         console.error('OAuth failed:',error.message)
         return redirect(response,'/?auth=failed')
@@ -925,7 +967,8 @@ const server = createServer(async (request,response) => {
       }
       if (request.method !== 'POST') return data(response,{ error:'找不到此功能' },404)
       if (request.headers['sec-fetch-site'] === 'cross-site' || (real && request.headers.origin !== config.origin) || !request.headers['content-type']?.startsWith('application/json')) return data(response,{ error:'要求無效' },403)
-      const limit=['/api/restore','/api/restore-preview'].includes(path)?backupLimit:path.startsWith('/api/import/')?importRequestLimit:path==='/api/source-preview'?512*1024:8192
+      const limit=['/api/restore','/api/restore-preview'].includes(path)?backupLimit:
+        path.startsWith('/api/import/') || path.startsWith('/api/statement-csv/')?importRequestLimit:path==='/api/source-preview'?512*1024:8192
       const input = await readInput(request,limit)
       if (path === '/api/import/columns') return data(response,describeCsv(input.csv))
       if (path === '/api/import/preview') return data(response,{ ...previewCsv(input.csv,ledger(state).transactions,localDate(),input.mapping),attempt:randomUUID() })
@@ -945,6 +988,23 @@ const server = createServer(async (request,response) => {
         const matching=matchingSources(state.sources.map(item=>item.id===source.id?rules:item),input.sender,input.subject)
         sample.rule.conflicts=matching.length>1 && matching.some(item=>item.id===source.id)?matching.map(item=>item.id):[]
         return data(response,sample)
+      }
+      if (path === '/api/statement-csv/preview') return data(response,planStatementUpload(input).preview)
+      if (path === '/api/statement-csv/commit') {
+        if (pending) return data(response,{ error:'同步進行中，請稍後再匯入帳單明細' },409)
+        const { messages,preview }=planStatementUpload(input)
+        requireInput(input.revision===preview.revision,'帳單或對帳結果已變更，請重新預覽')
+        persist({ messages },'statement-upload')
+        return data(response,snapshot())
+      }
+      if (path === '/api/statement-csv/remove') {
+        if (pending) return data(response,{ error:'同步進行中，請稍後再移除帳單明細' },409)
+        const before=Object.hasOwn(state.messages,input.id)?state.messages[input.id]:null
+        requireInput(before?.statementUpload && input.confirm===true,'找不到要移除的上傳明細')
+        const { record }=planIngest(state,{ ...before,statementUpload:null },parserFor(before.source))
+        requireInput(record.status==='ok' && !record.retryError,'目前無法重新解析帳單，請先修正來源')
+        persist({ messages:{ ...state.messages,[before.id]:record } },'statement-upload')
+        return data(response,snapshot())
       }
       if (path === '/api/sync-replay') {
         if (pending) return data(response,{ error:'另一個同步正在進行，請稍後再重跑' },409)
@@ -1042,7 +1102,7 @@ const server = createServer(async (request,response) => {
       } else if (path === '/api/retry') {
         if (pending) return data(response,{ error:'請等目前同步完成，再重新處理通知' },409)
         const record = state.messages[input.id]
-        if (!record || !(record.status === 'error' || record.retryError)) return data(response,{ error:'找不到待重試的通知' },404)
+        if (!record || !(record.status === 'error' || record.retryError || record.parsed?.bill?.detailIssue)) return data(response,{ error:'找不到待重試的通知' },404)
         const batch={ messages:{ ...state.messages } }
         const outcome=ingestMessage(batch,record,parserFor(record.source))
         persist(batch,outcome==='updated'?'retry':undefined)

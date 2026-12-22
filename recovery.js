@@ -51,7 +51,7 @@ export function sourceCoverage(state,bills,month) {
     const received=new Date(record.received)
     if (!entry || !Number.isFinite(received.getTime()) || localDate(received).slice(0,7)!==month) continue
     entry.received++
-    if (record.status==='error' || record.retryError) entry.failed++
+    if (record.status==='error' || record.retryError || record.parsed?.bill?.detailIssue) entry.failed++
     const kinds=new Set(record.parsed?.transactions?.map(transaction=>transaction.kind))
     if (record.parsed?.bill) kinds.add('bill')
     for (const kind of kinds) if (Object.hasOwn(entry.kinds,kind)) entry.kinds[kind]++
