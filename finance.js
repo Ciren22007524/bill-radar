@@ -275,11 +275,14 @@ const validFields = entry => object(entry) && typeof entry.title === 'string' &&
   categories.includes(entry.category) && validDay(entry.day) && validCard(entry.card)
 export const validParsed = parsed => object(parsed) && Array.isArray(parsed.transactions) &&
   parsed.transactions.every(row => validFields(row) && (row.time === null || Number.isFinite(row.time)) &&
+    (row.lineId===undefined || Number.isSafeInteger(row.lineId) && row.lineId>=0) &&
     ['payment','reference','original','billPeriod','statementType'].every(key=>optionalText(row[key])) &&
     (row.billPayment === undefined || typeof row.billPayment === 'boolean')) &&
+  new Set(parsed.transactions.map((row,index)=>row.lineId ?? index)).size===parsed.transactions.length &&
   (!parsed.bill || (object(parsed.bill) && periodPattern.test(parsed.bill.period) && typeof parsed.bill.card === 'string' &&
     cardPattern.test(parsed.bill.card) && inCurrency(parsed.bill.currency) && validAmount(parsed.bill.amount,true) &&
     validDay(parsed.bill.due) && ['details','total'].includes(parsed.bill.coverage) &&
+    (parsed.bill.detailSource===undefined || ['csv','upload'].includes(parsed.bill.detailSource)) && optionalText(parsed.bill.detailIssue) &&
     parsed.bill.count === parsed.transactions.length && ((!parsed.bill.start && !parsed.bill.end) ||
     (validDay(parsed.bill.start) && validDay(parsed.bill.end) && parsed.bill.start <= parsed.bill.end))))
 
@@ -372,6 +375,15 @@ function validatesBackup(section,key,value,sourceIds) {
     return mailPattern.test(key) && object(value) && value.id===key && sourceIds.includes(value.source) &&
       typeof value.received === 'string' && Number.isFinite(Date.parse(value.received)) &&
       typeof value.subject === 'string' && typeof value.body === 'string' &&
+      (value.attachment===undefined || object(value.attachment) &&
+        (typeof value.attachment.text==='string' && Buffer.byteLength(value.attachment.text)<=768*1024 ||
+          typeof value.attachment.issue==='string' && value.attachment.issue.length<=300)) &&
+      (value.statementUpload===undefined || object(value.statementUpload) &&
+        typeof value.statementUpload.text==='string' && Buffer.byteLength(value.statementUpload.text)<=256*1024 &&
+        periodPattern.test(value.statementUpload.period) && cardPattern.test(value.statementUpload.card) && inCurrency(value.statementUpload.currency)) &&
+      (value.nextStatementId===undefined || Number.isSafeInteger(value.nextStatementId) && value.nextStatementId>=0 &&
+        Array.isArray(value.parsed?.transactions) &&
+        value.parsed.transactions.every(row=>Number.isSafeInteger(row?.lineId) && row.lineId<value.nextStatementId)) &&
       (value.status==='ok' ? validParsed(value.parsed) && optionalText(value.retryError) : value.status==='error' && typeof value.error === 'string')
   }
   if (section==='manual') return manualPattern.test(key) && validFields(value) &&

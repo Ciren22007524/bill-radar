@@ -1,0 +1,174 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { test } from 'node:test'
+import { localDate } from './ledger.js'
+
+async function until(read,predicate) {
+  const deadline=Date.now()+5000
+  do {
+    const value=await read()
+    if (predicate(value)) return value
+    await delay(25)
+  } while(Date.now()<deadline)
+  assert.fail('Timed out waiting for the expected synchronization state')
+}
+
+test('owner can preview, confirm, reconcile and recover Gmail sync through HTTP', async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'bill-radar-acceptance-'))
+  t.after(()=>rm(directory,{ recursive:true,force:true }))
+  const today=localDate()
+  const dayMs=86_400_000
+  const received=Date.parse(today+'T00:00:00+08:00')-2*dayMs
+  const mailDay=localDate(new Date(received))
+  const purchaseDay=localDate(new Date(Date.parse(today.slice(0,7)+'-01T00:00:00+08:00')-dayMs))
+  const period=purchaseDay.slice(0,7)
+  const due=localDate(new Date(Date.now()+10*dayMs))
+  const bank='alerts@bank.example',wallet='alerts@wallet.example'
+  const tx=(type,title,amount,reference)=>'類型：'+type+'\n日期：'+purchaseDay+' 09:00\n店家：'+title+
+    '\n金額：'+amount+'\n幣別：TWD\n卡片末四碼：4829\n參考號：'+reference
+  const csv='date,description,type,amount,currency,reference\n'+purchaseDay+',測試店,expense,100,TWD,shared\n'+
+    purchaseDay+',帳單補登入帳,refund,10,TWD,refund'
+  const bill='類型：帳單\n帳單期別：'+period+'\n應繳金額：90\n繳款截止日：'+due+'\n幣別：TWD\n卡片末四碼：4829'
+  const messages=new Map([
+    ['bank-a',{ sender:bank,subject:'消費通知',received,body:tx('消費','測試店',100,'shared') }],
+    ['bank-b',{ sender:bank,subject:'消費通知',received,body:tx('消費','測試店',100,'distinct') }],
+    ['wallet-a',{ sender:wallet,subject:'付款通知',received,body:tx('付款','測試店',100,'shared') }],
+    ['bill',{ sender:bank,subject:'電子帳單',received,body:bill,attachment:true }],
+    ['bad-format',{ sender:bank,subject:'入帳通知',received,body:'測試未識別版型' }],
+    ['out-of-scope',{ sender:'other@bank.example',subject:'消費通知',received,body:tx('消費','範圍外',100,'x') }]
+  ])
+  let revoked=false,refreshes=0,attachmentReads=0,searchFailure=false
+  const encode=value=>Buffer.from(value).toString('base64url')
+  const originalFetch=globalThis.fetch
+  t.mock.method(globalThis,'fetch',async (input,options)=>{
+    const url=new URL(input)
+    if (url.hostname==='127.0.0.1') return originalFetch(input,options)
+    if (url.hostname==='oauth2.googleapis.com') {
+      if (options.body.get('grant_type')==='refresh_token') {
+        refreshes++
+        if (revoked) return Response.json({ error:'invalid_grant' },{ status:400 })
+      }
+      return Response.json({ access_token:'mock-access',refresh_token:'mock-refresh' })
+    }
+    if (url.hostname==='openidconnect.googleapis.com') return Response.json({ email_verified:true,email:'owner@example.test',sub:'test-owner' })
+    assert.equal(url.hostname,'gmail.googleapis.com')
+    const group=url.searchParams.get('q')?.includes(bank)
+    if (url.pathname.endsWith('/messages')) {
+      if (searchFailure) return Response.json({}, { status:503 })
+      const hits=[...messages].filter(([,message])=>group?message.sender!==wallet:message.sender===wallet)
+      return Response.json({ messages:hits.map(([id])=>({ id })) })
+    }
+    if (url.pathname.endsWith('/attachments/statement')) {
+      attachmentReads++
+      return Response.json({ data:encode(csv) })
+    }
+    const id=url.pathname.split('/').at(-1)
+    const message=messages.get(id)
+    const headers=[{ name:'From',value:message.sender },{ name:'Subject',value:message.subject }]
+    const parts=[{ mimeType:'text/plain',body:{ data:encode(message.body) } }]
+    if (message.attachment) parts.push({ mimeType:'text/csv',filename:'statement.csv',body:{ attachmentId:'statement',size:Buffer.byteLength(csv) } })
+    if (url.searchParams.get('format')==='full') assert.notEqual(id,'out-of-scope')
+    return Response.json({ internalDate:String(message.received),payload:{ headers,parts } })
+  })
+
+  Object.assign(process.env,{ PORT:'0',BILL_RADAR_DATA_DIR:directory,BILL_RADAR_MODE:'gmail',
+    BILL_RADAR_SOURCES:new URL('./sources.example.json',import.meta.url).pathname,BILL_RADAR_OWNER:'owner@example.test',
+    GOOGLE_CLIENT_ID:'mock-client',GOOGLE_CLIENT_SECRET:'mock-secret',BILL_RADAR_ORIGIN:'http://localhost',BILL_RADAR_SYNC_INTERVAL_MS:'100' })
+  const { server }=await import('./server.js')
+  t.after(()=>new Promise(resolve=>server.close(resolve)))
+  if (!server.listening) await once(server,'listening')
+  const origin='http://127.0.0.1:'+server.address().port
+  let session=''
+  const call=(path,body)=>fetch(origin+path,{
+    headers:{ Cookie:session,Origin:'http://localhost','Content-Type':'application/json' },
+    ...(body?{ method:'POST',body:JSON.stringify(body) }:{})
+  })
+  const get=async path=>(await call(path)).json()
+  const post=async (path,body,status=200)=>{
+    const response=await call(path,body)
+    assert.equal(response.status,status,JSON.stringify(await response.clone().json()))
+    return response.json()
+  }
+  async function authorize() {
+    const signin=await fetch(origin+'/auth/google',{ redirect:'manual' })
+    const request=new URL(signin.headers.get('location'))
+    assert.match(request.searchParams.get('scope'),/gmail\.readonly/)
+    const oauth=signin.headers.getSetCookie()[0].split(';')[0]
+    const result=await fetch(origin+'/auth/callback?state='+request.searchParams.get('state')+'&code=mock',{
+      redirect:'manual',headers:{ Cookie:oauth }
+    })
+    assert.equal(result.headers.get('location'),'/')
+    session=result.headers.getSetCookie()[0].split(';')[0]
+  }
+  const dashboard=()=>get('/api/dashboard')
+  const disk=async()=>JSON.parse(await readFile(join(directory,'gmail.json'),'utf8'))
+  assert.equal((await call('/api/dashboard')).status,401)
+  await authorize()
+  assert.equal((await dashboard()).gmailNeedsPreview,true)
+  assert.equal(refreshes,0)
+  const range={ source:'',from:mailDay,to:mailDay }
+  await post('/api/gmail-trial',range,202)
+  const { trial }=await until(()=>get('/api/gmail-trial'),data=>data.trial.status!=='running')
+  assert.equal(trial.status,'ready')
+  assert.equal((await dashboard()).transactions.length,0)
+  assert.equal(attachmentReads,1)
+  assert.deepEqual((await disk()).messages,{})
+
+  const imported=await post('/api/gmail-trial/confirm',{ id:trial.id,confirm:true,autoSync:false })
+  assert.equal(imported.transactions.filter(row=>row.kind==='expense').length,2)
+  assert.equal(imported.transactions.find(row=>row.kind==='refund').day,purchaseDay)
+  assert.equal(imported.bills[0].period,period)
+  assert.equal(imported.bills[0].due,due)
+  assert.equal(imported.bills[0].detailSource,'csv')
+  assert.equal(imported.sources[0].failures[0].id,'gmail-bad-format')
+  assert.deepEqual(imported.bills[0].reconciliation.rows.map(row=>row.status),['matched','backfilled'])
+  assert.equal((await disk()).messages['gmail-bill'].attachment.text,csv)
+  await post('/api/gmail-trial/confirm',{ id:trial.id,confirm:true,autoSync:false })
+  assert.equal(Object.keys((await disk()).messages).length,5)
+
+  const replay=async window=>{
+    const { syncRuns:[{ id }] }=await post('/api/sync-replay',window,202)
+    return until(async()=>(await dashboard()).syncRuns.find(run=>run.id===id),run=>run?.status!=='running')
+  }
+  searchFailure=true
+  const missingDay=localDate(new Date(received-dayMs))
+  assert.equal((await replay({ source:'bank',from:missingDay,to:missingDay })).sources[0].state,'error')
+  const coverage=await get('/api/source-coverage?month='+missingDay.slice(0,7))
+  assert.ok(coverage.sources[0].scan.gaps.some(gap=>gap.from<=missingDay && gap.to>=missingDay))
+  searchFailure=false
+  assert.equal((await replay(range)).sources.reduce((sum,item)=>sum+item.unchanged,0),4)
+  assert.equal((await dashboard()).transactions.length,3)
+
+  const totalBill=messages.get('bill')
+  messages.set('summary',{ ...totalBill,attachment:false,body:bill.replace('4829','7315') })
+  await replay(range)
+  const supplement={ id:'gmail-summary',csv:'date,description,type,amount,currency\n'+purchaseDay+',補匯項目,expense,30,TWD' }
+  const preview=await post('/api/statement-csv/preview',supplement)
+  assert.equal(preview.rows[0].status,'backfilled')
+  assert.equal((await dashboard()).bills.find(item=>item.mail===supplement.id).coverage,'total')
+  await post('/api/statement-csv/commit',{ ...supplement,revision:preview.revision })
+  assert.equal((await dashboard()).bills.find(item=>item.mail===supplement.id).detailSource,'upload')
+  await replay(range)
+  assert.ok((await dashboard()).transactions.some(item=>item.title==='補匯項目'))
+  await post('/api/statement-csv/remove',{ id:supplement.id,confirm:true })
+  assert.equal((await dashboard()).bills.find(item=>item.mail===supplement.id).coverage,'total')
+  assert.ok(!(await dashboard()).transactions.some(item=>item.title==='補匯項目'))
+
+  messages.set('background',{ sender:bank,subject:'消費通知',received:Date.now(),body:tx('消費','背景通知',200,'background') })
+  await post('/api/gmail-auto-sync',{ enabled:true })
+  await post('/api/logout',{})
+  assert.equal((await call('/api/dashboard')).status,401)
+  await until(disk,state=>Boolean(state.messages['gmail-background']))
+  revoked=true
+  await until(disk,state=>state.gmailReauthorize)
+  const suspended=refreshes
+  await delay(300)
+  assert.equal(refreshes,suspended)
+  revoked=false
+  await authorize()
+  await until(dashboard,view=>!view.gmailReauthorize && view.syncRuns[0]?.status==='completed')
+})

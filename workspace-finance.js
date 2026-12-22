@@ -12,7 +12,7 @@ const fields = {
 const csvKinds = new Map(Object.entries({ 支出:'expense', 消費:'expense', 退款:'refund', 收入:'income', 轉帳:'transfer', 待分類:'unclassified',
   expense:'expense', refund:'refund', income:'income', transfer:'transfer', unclassified:'unclassified' }))
 
-function readCsv(text) {
+export function readCsv(text) {
   requireInput(typeof text==='string' && Buffer.byteLength(text)<=CSV_LIMIT,'CSV 檔案大小上限為 256 KB')
   const rows=[]
   let row=[], cell='', quoted=false, closed=false, line=1, start=1

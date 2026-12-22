@@ -1,4 +1,5 @@
 import { senderAddress, sourceMatch } from './source-config.js'
+import { CSV_LIMIT } from './workspace-finance.js'
 
 const gmailRoot = 'https://gmail.googleapis.com/gmail/v1/users/me'
 const tokenUrl = 'https://oauth2.googleapis.com/token'
@@ -8,6 +9,10 @@ async function json(url, options) {
   if (!response.ok) {
     const error=new Error('Gmail 連線失敗（HTTP '+response.status+'）')
     error.status=response.status
+    if (url===tokenUrl && options.body?.get('grant_type')==='refresh_token' && response.status===400) {
+      const payload=await response.json().catch(()=>null)
+      error.authorizationExpired=payload?.error==='invalid_grant'
+    }
     throw error
   }
   return response.json()
@@ -25,10 +30,58 @@ function header(message, name) {
   return (message.payload?.headers || []).find(item => item.name.toLowerCase() === name)?.value || ''
 }
 
-function textParts(part, type) {
-  if (!part || part.filename) return []
-  if (part.mimeType === type && part.body?.data) return [Buffer.from(part.body.data,'base64url').toString('utf8')]
-  return (part.parts || []).flatMap(child => textParts(child,type))
+function mimeParts(part) {
+  if (!part) return []
+  return part.filename || part.mimeType==='message/rfc822'?[part]:[part,...(part.parts || []).flatMap(mimeParts)]
+}
+
+function decodePart(part,bytes,allowBig5=false) {
+  const charset=/\bcharset="?([\w.-]+)/i.exec(header({ payload:part },'content-type'))?.[1]
+  if (charset) {
+    try { return new TextDecoder(charset,{ fatal:true }).decode(bytes) }
+    catch { /* Try the supported defaults when the MIME declaration is absent or incorrect. */ }
+  }
+  try { return new TextDecoder('utf-8',{ fatal:true }).decode(bytes) }
+  catch {
+    return allowBig5?new TextDecoder('big5',{ fatal:true }).decode(bytes):bytes.toString('utf8')
+  }
+}
+
+async function partBytes(part,endpoint,getMessage,limit) {
+  const { data,attachmentId,size }=part.body || {}
+  if (Number(size)>limit) return null
+  const encoded=data || (attachmentId && (await getMessage(endpoint+'/attachments/'+encodeURIComponent(attachmentId)))?.data)
+  if (!encoded || encoded.length>Math.ceil(limit/3)*4) return null
+  const bytes=Buffer.from(encoded,'base64url')
+  return bytes.length<=limit?bytes:null
+}
+
+async function mailBody(parts,endpoint,getMessage) {
+  const textParts=parts.filter(part=>!part.filename && !/^attachment\b/i.test(header({ payload:part },'content-disposition')))
+  for (const type of ['text/plain','text/html']) {
+    const texts=[]
+    for (const part of textParts.filter(part=>part.mimeType===type)) {
+      const bytes=await partBytes(part,endpoint,getMessage,1024*1024)
+      if (bytes) texts.push(decodePart(part,bytes))
+    }
+    const body=texts.join('\n')
+    if (body.trim()) return type==='text/html'?htmlText(body):body
+  }
+  return ''
+}
+
+async function readStatementAttachment(parts,endpoint,getMessage) {
+  const files=parts.filter(part=>part.filename)
+  const csv=files.filter(part=>/\.csv$/i.test(part.filename) || part.mimeType==='text/csv')
+  if (!csv.length) return files.length?{ issue:'郵件沒有支援的 CSV 帳單明細附件' }:undefined
+  if (csv.length>1) return { issue:'郵件包含多份 CSV，無法判定帳單明細' }
+  const bytes=await partBytes(csv[0],endpoint,getMessage,CSV_LIMIT)
+  if (!bytes?.length) return { issue:'CSV 附件無法讀取，或超過 256 KB' }
+  try {
+    return { text:decodePart(csv[0],bytes,true) }
+  } catch {
+    return { issue:'CSV 附件需為 UTF-8 或 Big5 編碼' }
+  }
 }
 
 function htmlText(html) {
@@ -91,10 +144,13 @@ export async function syncSource(source, access, receive, { window, stats, match
       const message=await getMessage(endpoint+'?format=full')
       if (!message) { stats.skipped++; continue }
       if (!accept(message)) continue
-      const plain=textParts(message.payload,'text/plain').join('\n')
-      const body=plain || htmlText(textParts(message.payload,'text/html').join('\n'))
+      const parts=mimeParts(message.payload)
+      const body=await mailBody(parts,endpoint,getMessage)
+      const subject=header(message,'subject')
+      const attachment=source.statementCsvSubjects?.some(phrase=>subject.includes(phrase))?
+        await readStatementAttachment(parts,endpoint,getMessage):undefined
       const outcome=receive({ id:'gmail-'+hit.id,source:source.id,sender:senderAddress(header(message,'from')),
-        subject:header(message,'subject'),received:new Date(Number(message.internalDate)).toISOString(),body })
+        subject,received:new Date(Number(message.internalDate)).toISOString(),body,...(attachment?{ attachment }:{}) })
       stats[outcome]++
     }
     pageToken=page.nextPageToken

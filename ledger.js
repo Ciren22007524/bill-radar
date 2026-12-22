@@ -114,7 +114,7 @@ export function ledger(state) {
     if (record.status !== 'ok') continue
     const { bill, transactions } = record.parsed
     if (bill) bills.set([record.source, bill.card,bill.period,bill.currency].join('/'), { ...bill, source:record.source, mail:record.id })
-    transactions.forEach((entry,index) => entries.push({ ...entry, id: record.id + ':' + index, mail:record.id, source:record.source, statement: Boolean(bill) }))
+    transactions.forEach((entry,index) => entries.push({ ...entry, id: record.id + ':' + (entry.lineId ?? index), mail:record.id, source:record.source, statement: Boolean(bill) }))
   }
 
   for (const [id,entry] of Object.entries(state.manual || {})) {
