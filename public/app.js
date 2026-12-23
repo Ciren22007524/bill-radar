@@ -145,7 +145,7 @@ function statuses() {
   const last = model.sources.map(source=>source.lastSync).filter(Boolean).sort().at(-1)
   const issues = problemCount()
   return '<section class="panel sources"><div class="panel-head"><div><h2>來源與同步</h2><p>財務通知涵蓋範圍</p></div>'+link('sources','管理來源')+'</div><div class="source-list">'+
-    model.sources.map(source=>sourceRow(source)).join('')+'</div><div class="sync-note">'+icon('clock',16)+'<span>'+(last?'最近同步 '+syncDate(last):'尚未同步')+'</span><span>每 10 分鐘自動同步</span></div>'+
+    model.sources.map(source=>sourceRow(source)).join('')+'</div><div class="sync-note">'+icon('clock',16)+'<span>'+(last?'最近同步 '+syncDate(last):'尚未同步')+'</span><span>'+syncStatusText()+'</span></div>'+
     (issues?'<a class="review-banner" href="#sources">'+icon('warning',17)+'<span>'+issues+' 個項目需要處理</span>'+icon('right',16)+'</a>':'')+'</section>'
 }
 function overview() {
@@ -369,6 +369,7 @@ function sourceRuleForm(id,draft=null) {
     '<form class="editor" data-form="source-settings" data-id="'+esc(id)+'"><label><span>允許的寄件者</span><textarea name="senders" rows="3" required>'+
     esc(value('senders'))+'</textarea></label><label><span>主旨包含片語</span><textarea name="subjects" rows="4" required>'+
     esc(value('subjects'))+'</textarea></label><p>寄件者須完全相符，主旨須包含至少一個片語。每行填一項。</p>'+
+    (source.labelRestricted?'<p class="coverage-note">此來源另外受部署指定的 Gmail 標籤限制，可用整批試跑驗證。</p>':'')+
     '<fieldset class="source-coverage"><legend>涵蓋範圍</legend>'+coverage+'</fieldset>'+
     formInput('coverage','涵蓋範圍備註（選填）',rule.coverage||'','maxlength="200"')+
     '<label class="editor-check"><input type="checkbox" name="enabled" '+(rule.enabled?'checked':'')+'><span>啟用 Gmail 同步</span></label>'+
@@ -445,7 +446,8 @@ function syncHistoryPanel() {
 function sourceToolsPage() {
   const rows=model.sources.map(item=>'<article class="source-rule-card">'+sourceRow(item,true)+
     '<div class="source-rules-list"><div><strong>寄件者</strong><p>'+item.senders.map(esc).join('、')+'</p></div><div><strong>主旨</strong><p>'+
-    item.subjects.map(esc).join('、')+'</p></div></div><div class="section-actions source-coverage-tags">'+
+    item.subjects.map(esc).join('、')+'</p></div></div>'+
+    (item.labelRestricted?'<p class="coverage-note">僅掃描指定 Gmail 標籤</p>':'')+'<div class="section-actions source-coverage-tags">'+
     item.coverageTypes.map(kind=>'<span class="bill-status">'+coverageLabels[kind]+'</span>').join('')+'</div>'+
     '<div class="dialog-actions"><small class="parser-label">'+(item.parser==='custom'?'部署來源解析器':'內建純文字解析器')+'</small>'+
     actionButton('test-source','試解析',item.id)+actionButton('edit-source-rules','編輯規則',item.id,true)+'</div></article>').join('')
@@ -618,9 +620,15 @@ async function refreshSyncHistory() {
   finally { syncPoll=false }
 }
 
+function syncStatusText() {
+  if (model.demo) return '示範資料'
+  if (model.gmailReauthorize) return 'Gmail 授權已失效'
+  if (model.gmailNeedsPreview) return '等待首次試跑'
+  return model.autoSync?'背景同步已啟用':'背景同步已暫停'
+}
+
 function sourcesPage() {
-  const status=model.demo?'示範資料 · Gmail 尚未連線':model.gmailReauthorize?'Gmail 授權已失效':model.gmailNeedsPreview?
-    'Gmail 已連線 · 等待首次試跑':model.autoSync?'Gmail 已連線 · 每 10 分鐘自動同步':'Gmail 已連線 · 背景同步已暫停'
+  const status=syncStatusText()
   const auth=new URLSearchParams(location.search).get('auth')
   return '<div class="sources-page"><section class="panel main-panel"><div class="panel-head"><div><h2>同步來源</h2><p>'+status+'</p></div>'+link('source-tools','來源設定與試解析')+'</div>'+sourceActions()+
     (!model.demo && auth?'<p class="issue-message">'+(auth==='owner'?'請使用設定的擁有者帳號。':'Gmail 授權未完成，請重新授權。')+'</p>':'')+

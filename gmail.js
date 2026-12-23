@@ -109,7 +109,9 @@ export async function syncSource(source, access, receive, { window, stats, match
   const allowed=message=>{
     const sender=senderAddress(header(message,'from'))
     const subject=header(message,'subject')
-    if (matches) return matches(sender,subject)
+    const labels=Array.isArray(message.labelIds)?message.labelIds:[]
+    if (source.gmailLabelId && !labels.includes(source.gmailLabelId)) return 'skip'
+    if (matches) return matches(sender,subject,labels)
     const rule=sourceMatch(source,sender,subject)
     return rule.enabled && rule.sender && rule.subject?'match':'skip'
   }
@@ -126,10 +128,15 @@ export async function syncSource(source, access, receive, { window, stats, match
       return null
     }
   }
+  if (source.gmailLabelId) {
+    const label=await getMessage(gmailRoot+'/labels/'+encodeURIComponent(source.gmailLabelId))
+    if (label?.id!==source.gmailLabelId) throw new Error('找不到設定的 Gmail 標籤，請確認部署設定')
+  }
   let pageToken=''
   do {
     checkPage?.()
     const search=new URLSearchParams({ q:query,maxResults:'100' })
+    if (source.gmailLabelId) search.set('labelIds',source.gmailLabelId)
     if (pageToken) search.set('pageToken',pageToken)
     const page=await json(gmailRoot+'/messages?'+search,{ headers })
     for (const hit of page.messages || []) {

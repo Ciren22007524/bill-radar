@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -20,6 +20,11 @@ async function until(read,predicate) {
 test('owner can preview, confirm, reconcile and recover Gmail sync through HTTP', async t=>{
   const directory=await mkdtemp(join(tmpdir(),'bill-radar-acceptance-'))
   t.after(()=>rm(directory,{ recursive:true,force:true }))
+  const sources=JSON.parse(await readFile(new URL('./sources.example.json',import.meta.url),'utf8'))
+  const labelId='Label_finance'
+  sources[0].gmailLabelId=labelId
+  const sourceFile=join(directory,'sources.json')
+  await writeFile(sourceFile,JSON.stringify(sources))
   const today=localDate()
   const dayMs=86_400_000
   const received=Date.parse(today+'T00:00:00+08:00')-2*dayMs
@@ -39,9 +44,10 @@ test('owner can preview, confirm, reconcile and recover Gmail sync through HTTP'
     ['wallet-a',{ sender:wallet,subject:'付款通知',received,body:tx('付款','測試店',100,'shared') }],
     ['bill',{ sender:bank,subject:'電子帳單',received,body:bill,attachment:true }],
     ['bad-format',{ sender:bank,subject:'入帳通知',received,body:'測試未識別版型' }],
+    ['unlabelled',{ sender:bank,subject:'消費通知',received,body:tx('消費','無標籤',100,'x'),withoutLabel:true }],
     ['out-of-scope',{ sender:'other@bank.example',subject:'消費通知',received,body:tx('消費','範圍外',100,'x') }]
   ])
-  let revoked=false,refreshes=0,attachmentReads=0,searchFailure=false
+  let revoked=false,refreshes=0,attachmentReads=0,searchFailure=false,labelUnavailable=false
   const encode=value=>Buffer.from(value).toString('base64url')
   const originalFetch=globalThis.fetch
   t.mock.method(globalThis,'fetch',async (input,options)=>{
@@ -57,7 +63,11 @@ test('owner can preview, confirm, reconcile and recover Gmail sync through HTTP'
     if (url.hostname==='openidconnect.googleapis.com') return Response.json({ email_verified:true,email:'owner@example.test',sub:'test-owner' })
     assert.equal(url.hostname,'gmail.googleapis.com')
     const group=url.searchParams.get('q')?.includes(bank)
+    if (url.pathname.endsWith('/labels/'+labelId)) {
+      return labelUnavailable?Response.json({}, { status:404 }):Response.json({ id:labelId })
+    }
     if (url.pathname.endsWith('/messages')) {
+      assert.equal(url.searchParams.get('labelIds'),group?labelId:null)
       if (searchFailure) return Response.json({}, { status:503 })
       const hits=[...messages].filter(([,message])=>group?message.sender!==wallet:message.sender===wallet)
       return Response.json({ messages:hits.map(([id])=>({ id })) })
@@ -71,12 +81,12 @@ test('owner can preview, confirm, reconcile and recover Gmail sync through HTTP'
     const headers=[{ name:'From',value:message.sender },{ name:'Subject',value:message.subject }]
     const parts=[{ mimeType:'text/plain',body:{ data:encode(message.body) } }]
     if (message.attachment) parts.push({ mimeType:'text/csv',filename:'statement.csv',body:{ attachmentId:'statement',size:Buffer.byteLength(csv) } })
-    if (url.searchParams.get('format')==='full') assert.notEqual(id,'out-of-scope')
-    return Response.json({ internalDate:String(message.received),payload:{ headers,parts } })
+    if (url.searchParams.get('format')==='full') assert.ok(!['out-of-scope','unlabelled'].includes(id))
+    return Response.json({ internalDate:String(message.received),labelIds:message.withoutLabel?[]:[labelId],payload:{ headers,parts } })
   })
 
   Object.assign(process.env,{ PORT:'0',BILL_RADAR_DATA_DIR:directory,BILL_RADAR_MODE:'gmail',
-    BILL_RADAR_SOURCES:new URL('./sources.example.json',import.meta.url).pathname,BILL_RADAR_OWNER:'owner@example.test',
+    BILL_RADAR_SOURCES:sourceFile,BILL_RADAR_OWNER:'owner@example.test',
     GOOGLE_CLIENT_ID:'mock-client',GOOGLE_CLIENT_SECRET:'mock-secret',BILL_RADAR_ORIGIN:'http://localhost',BILL_RADAR_SYNC_INTERVAL_MS:'100' })
   const { server }=await import('./server.js')
   t.after(()=>new Promise(resolve=>server.close(resolve)))
@@ -107,8 +117,11 @@ test('owner can preview, confirm, reconcile and recover Gmail sync through HTTP'
   const dashboard=()=>get('/api/dashboard')
   const disk=async()=>JSON.parse(await readFile(join(directory,'gmail.json'),'utf8'))
   assert.equal((await call('/api/dashboard')).status,401)
+  assert.deepEqual(await get('/healthz'),{ status:'ok' })
   await authorize()
-  assert.equal((await dashboard()).gmailNeedsPreview,true)
+  const first=await dashboard()
+  assert.equal(first.gmailNeedsPreview,true)
+  assert.deepEqual(first.sources.map(source=>source.labelRestricted),[true,false])
   assert.equal(refreshes,0)
   const range={ source:'',from:mailDay,to:mailDay }
   await post('/api/gmail-trial',range,202)
@@ -134,6 +147,9 @@ test('owner can preview, confirm, reconcile and recover Gmail sync through HTTP'
     const { syncRuns:[{ id }] }=await post('/api/sync-replay',window,202)
     return until(async()=>(await dashboard()).syncRuns.find(run=>run.id===id),run=>run?.status!=='running')
   }
+  labelUnavailable=true
+  assert.match((await replay({ ...range,source:'bank' })).sources[0].error,/找不到設定的 Gmail 標籤/)
+  labelUnavailable=false
   searchFailure=true
   const missingDay=localDate(new Date(received-dayMs))
   assert.equal((await replay({ source:'bank',from:missingDay,to:missingDay })).sources[0].state,'error')

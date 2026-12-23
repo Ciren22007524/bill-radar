@@ -4,7 +4,9 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "check:setup": "node check-setup.js",
+    "check:samples": "node check-samples.js"
   },
   "engines": {
     "node": ">=22"

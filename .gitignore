@@ -1,3 +1,6 @@
 .env
+.env.*
+sources.json
+*.local.json
 data/
 node_modules/
