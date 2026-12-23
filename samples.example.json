@@ -1,0 +1,30 @@
+[
+  {
+    "source": "bank",
+    "sender": "alerts@bank.example",
+    "subject": "消費通知",
+    "body": "類型：消費\n日期：2026-12-10 13:25\n店家：示範咖啡\n幣別：TWD\n金額：150\n卡片末四碼：4829",
+    "expected": { "transactions": [{ "kind": "expense", "day": "2026-12-10", "currency": "TWD", "amount": 15000 }] }
+  },
+  {
+    "source": "wallet",
+    "sender": "alerts@wallet.example",
+    "subject": "退款通知",
+    "body": "類型：退款\n日期：2026-12-11\n店家：示範咖啡\n幣別：TWD\n金額：50\n原交易參考號：EXAMPLE01",
+    "expected": { "transactions": [{ "kind": "refund", "day": "2026-12-11", "amount": 5000, "original": "EXAMPLE01" }] }
+  },
+  {
+    "source": "bank",
+    "sender": "alerts@bank.example",
+    "subject": "入帳通知",
+    "body": "類型：入帳\n用途：薪資\n日期：2026-12-03\n幣別：TWD\n金額：30000",
+    "expected": { "transactions": [{ "kind": "income", "day": "2026-12-03", "amount": 3000000 }] }
+  },
+  {
+    "source": "bank",
+    "sender": "alerts@bank.example",
+    "subject": "電子帳單",
+    "body": "類型：帳單\n帳單期別：2026-12\n卡片末四碼：4829\n幣別：TWD\n應繳金額：100\n繳款截止日：2027-01-07",
+    "expected": { "transactions": [], "bill": { "period": "2026-12", "due": "2027-01-07", "amount": 10000, "coverage": "total" } }
+  }
+]

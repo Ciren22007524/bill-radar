@@ -3,10 +3,9 @@ import { createServer } from 'node:http'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs'
 import { resolve, extname } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { categories, ledger, localDate, parse, sortedRules, transactionKinds, zones } from './ledger.js'
 import { InputError, annualCsv, billCalendar, budgetInput, categoryRuleInput, createBackup, exportCsv, mergeBackup, monthlyReports, paymentStatuses, recurringSuggestions, recurringView, requireInput, subscriptionInput, transactionInput } from './finance.js'
-import { demoSources, seedDemo } from './demo.js'
+import { seedDemo } from './demo.js'
 import { getProfile, syncSource, token } from './gmail.js'
 import { configurePush, deviceInput } from './push.js'
 import { csvMappingInput, describeCsv, financeAlerts, installmentInput, installmentsView, previewCsv } from './workspace-finance.js'
@@ -20,40 +19,19 @@ import { addBatchRecord, applyBatch, undoBatch } from './transaction-workspace.j
 import { exchangeReport, holdingInput, holdingsView, isCurrency, netWorth, rateInput, validDay } from './wealth.js'
 import { scheduleInput, scheduledCashflow } from './cash-schedules.js'
 
-import { sourceMatch, validSourceSettings } from './source-config.js'
+import { sourceMatch } from './source-config.js'
 import { ingestMessage, planIngest, replayInput, samplePreview, sourceDefaults, sourceInput, sourceStats, syncInterval } from './sync-workspace.js'
 import { localBackups, sourceCoverage } from './recovery.js'
 import { addScan, scanCoverage } from './sync-coverage.js'
 import { appendAudit, auditReason, transactionHistory } from './transaction-audit.js'
 
-const env = process.env
-const real = env.BILL_RADAR_MODE === 'gmail'
-const config = { clientId:env.GOOGLE_CLIENT_ID, clientSecret:env.GOOGLE_CLIENT_SECRET, owner:env.BILL_RADAR_OWNER?.toLowerCase(), origin:env.BILL_RADAR_ORIGIN }
-const push=configurePush(env,real && config.origin?.startsWith('https:'))
-let configured = demoSources
-if (real) {
-  if (Object.values(config).some(value => !value) || new URL(config.origin).origin !== config.origin) throw new Error('Set Google OAuth, owner and canonical app origin in the deployment environment.')
-  if (!config.origin.startsWith('https://') && !/^http:\/\/localhost(?::\d+)?$/.test(config.origin)) throw new Error('Gmail mode requires an HTTPS origin.')
-  configured = JSON.parse(readFileSync(env.BILL_RADAR_SOURCES || './sources.json','utf8'))
-  if (!Array.isArray(configured) || configured.length !== 2 || !['bank','wallet'].every(type => configured.filter(source => source.type === type).length === 1) || new Set(configured.map(source => source.id)).size !== 2 || configured.some(source => !/^[a-z0-9_-]+$/i.test(source.id) || ['manual','csv'].includes(source.id) || !source.name || !source.senders?.length || !source.subjects?.length || source.senders.some(sender => !/^[^\s{}"]+@[^\s{}"]+\.[^\s{}"]+$/.test(sender)))) throw new Error('Configure one bank and one wallet with unique source IDs, sender allowlists, and subject phrases.')
-  configured.forEach(source => { source.senders = source.senders.map(sender => sender.toLowerCase()) })
-  if (configured.some(source=>!validSourceSettings(sourceDefaults(source)))) throw new Error('Check the deployed finance source address, subject, and coverage settings.')
-  if (configured.some(source=>source.statementCsvSubjects!==undefined && (source.type!=='bank' ||
-    !Array.isArray(source.statementCsvSubjects) || source.statementCsvSubjects.length>25 ||
-    source.statementCsvSubjects.some(phrase=>typeof phrase!=='string' || !phrase.trim() || phrase.length>100)))) {
-    throw new Error('Configure statementCsvSubjects as bank statement subject phrases.')
-  }
-}
-const adapters = new Map()
-if (real) {
-  for (const source of configured.filter(item => item.parser)) {
-    const { parse:adapter } = await import(pathToFileURL(resolve(source.parser)))
-    if (typeof adapter !== 'function') throw new Error('A source parser must export a parse function.')
-    adapters.set(source.id,adapter)
-  }
-}
-const parserFor = source => adapters.get(source) || parse
-const directory = resolve(env.BILL_RADAR_DATA_DIR || './data')
+import { deploymentSettings } from './deployment.js'
+
+const env=process.env
+const { mode,port,syncIntervalMs,directory,sources:configured,adapters,config }=await deploymentSettings(env)
+const real=mode==='gmail'
+const push=configurePush(env,real && config.origin.startsWith('https:'))
+const parserFor=source=>adapters.get(source) || parse
 mkdirSync(directory,{ recursive:true, mode:0o700 })
 const filename = resolve(directory,real ? 'gmail.json' : 'demo.json')
 let state
@@ -61,7 +39,10 @@ try { state = JSON.parse(readFileSync(filename,'utf8')) }
 catch (error) { if (error.code !== 'ENOENT') throw error }
 state ||= { messages:{}, decisions:{}, classifications:{}, statementDecisions:{}, sources:[] }
 function configuredSources(settings=state.sourceSettings) {
-  return configured.map(source=>({ ...state.sources.find(item=>item.id===source.id),...sourceDefaults(source),...settings?.[source.id] }))
+  return configured.map(source=>{
+    const { lastSync,error,attempt,errorStreak,issueSince }=state.sources.find(item=>item.id===source.id) || {}
+    return { lastSync,error,attempt,errorStreak,issueSince,...sourceDefaults(source),...settings?.[source.id] }
+  })
 }
 state.sources=configuredSources()
 const save = (record=state) => {
@@ -102,15 +83,15 @@ async function gmailAccess() {
   }
 }
 
-function matchingSources(sources,sender,subject) {
+function matchingSources(sources,sender,subject,labels) {
   return sources.filter(item=>{
     const match=sourceMatch(item,sender,subject)
-    return match.enabled && match.sender && match.subject
+    return match.enabled && match.sender && match.subject && (!item.gmailLabelId || !labels || labels.includes(item.gmailLabelId))
   })
 }
 
-function matchesSource(source,sender,subject,sources=state.sources) {
-  const matches=matchingSources(sources,sender,subject)
+function matchesSource(source,sender,subject,sources=state.sources,labels) {
+  const matches=matchingSources(sources,sender,subject,labels)
   if (matches.length===1) return matches[0].id===source.id?'match':'skip'
   return matches.some(item=>item.id===source.id)?'conflict':'skip'
 }
@@ -150,7 +131,9 @@ async function executeSync(run,targets,replay) {
     if (!replay) source.attempt=run.started
     try {
       if (connectionError) throw connectionError
-      if (real) await syncSource(source,access,collect,{ window,stats,matches:(sender,subject)=>matchesSource(source,sender,subject) })
+      if (real) await syncSource(source,access,collect,{
+        window,stats,matches:(sender,subject,labels)=>matchesSource(source,sender,subject,state.sources,labels)
+      })
       else runDemoSource(source,window,stats,collect)
       scans=addScan(scans,source.id,revision,window)
       if (!replay) {
@@ -196,11 +179,10 @@ function runSync(kind='scheduled',replay) {
 
 const syncTimer=setInterval(()=>{
   if (!real || (state.refresh && !state.gmailReauthorize && state.autoSync!==false)) runSync().catch(error=>console.error('Background sync failed:',error.message))
-},Number(env.BILL_RADAR_SYNC_INTERVAL_MS || 600_000))
+},syncIntervalMs)
 syncTimer.unref()
 if (real && state.refresh && !state.gmailReauthorize && state.autoSync!==false) runSync('startup').catch(error=>console.error('Startup sync failed:',error.message))
 
-const mode = real ? 'gmail' : 'demo'
 const importRequestLimit = 2 * 1024 * 1024
 const backupLimit = 32 * 1024 * 1024
 const backups=localBackups(directory,mode)
@@ -217,8 +199,8 @@ const hash = value => createHash('sha256').update(value).digest()
 const gmailNeedsPreview=()=>real && state.autoSync===false && !state.gmailSyncSince
 let trial
 const trialLifetime=20*60_000
-const ruleSignature=()=>JSON.stringify(state.sources.map(({ id,enabled,senders,subjects,statementCsvSubjects })=>
-  ({ id,enabled,senders,subjects,statementCsvSubjects })))
+const ruleSignature=()=>JSON.stringify(state.sources.map(({ id,enabled,senders,subjects,statementCsvSubjects,gmailLabelId })=>
+  ({ id,enabled,senders,subjects,statementCsvSubjects,gmailLabelId })))
 const scanRevision=()=>hash(ruleSignature()).toString('hex')
 function currentTrial() {
   if (trial?.expires<=Date.now()) trial=undefined
@@ -282,7 +264,7 @@ function startTrial(input) {
       try {
         if (connectionError) throw connectionError
         if (real) await syncSource(source,access,collect,{
-          window,stats,matches:(sender,subject)=>matchesSource(source,sender,subject,sources),checkCandidate,
+          window,stats,matches:(sender,subject,labels)=>matchesSource(source,sender,subject,sources,labels),checkCandidate,
           checkPage:()=>requireInput(Date.now()<job.expires,'試跑逾時，請縮短日期範圍')
         })
         else runDemoSource(source,window,stats,collect,sources,checkCandidate)
@@ -758,9 +740,9 @@ function saveSourceSettings(input) {
 }
 
 function sourceViews() {
-  return state.sources.map(({ id,name,initial,type,cardName,coverage,coverageTypes,senders,subjects,enabled,lastSync,error,attempt,errorStreak,issueSince }) => ({
+  return state.sources.map(({ id,name,initial,type,cardName,coverage,coverageTypes,senders,subjects,enabled,lastSync,error,attempt,errorStreak,issueSince,gmailLabelId }) => ({
     id,name,initial,type,cardName,coverage,coverageTypes,senders,subjects,enabled,lastSync,error,attempt,errorStreak,issueSince,
-    customized:Object.hasOwn(state.sourceSettings || {},id),parser:adapters.has(id)?'custom':'basic',
+    customized:Object.hasOwn(state.sourceSettings || {},id),parser:adapters.has(id)?'custom':'basic',labelRestricted:Boolean(gmailLabelId),
     failures:Object.values(state.messages).filter(entry => entry.source === id && (entry.status === 'error' || entry.retryError || entry.parsed?.bill?.detailIssue))
       .map(({ id,subject,error,retryError,parsed }) => ({ id,subject,error:retryError || error || parsed?.bill?.detailIssue,
         retained:Boolean(retryError),attachmentIssue:Boolean(parsed?.bill?.detailIssue) }))
@@ -858,6 +840,7 @@ export const server = createServer(async (request,response) => {
   const cookies = Object.fromEntries((request.headers.cookie || '').split(/;\s*/).filter(item => item.includes('=')).map(item => item.split('=',2)))
   const authorized = !real || (state.session?.expiry > Date.now() && cookies.br_session && equal(hash(cookies.br_session).toString('hex'),state.session.value))
   try {
+    if (request.method==='GET' && path==='/healthz') return data(response,{ status:'ok' })
     if (request.method === 'GET' && path === '/auth/google' && real) {
       for (const [key,entry] of oauth) if (entry.expiry < Date.now()) oauth.delete(key)
       const nonce = random()
@@ -1141,4 +1124,4 @@ export const server = createServer(async (request,response) => {
     console.error(error.message)
   }
 })
-server.listen(Number(env.PORT || 3000),'0.0.0.0',() => console.log('Bill Radar is running on port ' + server.address().port))
+server.listen(port,'0.0.0.0',() => console.log('Bill Radar is running on port ' + server.address().port))

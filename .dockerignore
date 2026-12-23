@@ -1,0 +1,9 @@
+**
+!*.js
+!package.json
+!package-lock.json
+!sources.example.json
+!samples.example.json
+!public
+!public/**
+*.test.js
