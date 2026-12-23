@@ -30,6 +30,7 @@ export const transactionKinds = ['expense','refund','income','transfer','unclass
 
 const field = (fields, ...names) => names.map(name => fields[name]).find(Boolean)
 const kindNames = { 消費:'expense', 付款:'expense', 退款:'refund', 入帳:'unclassified', 外部收入:'income', 薪資:'income', 轉帳:'transfer', 自有帳戶互轉:'transfer', 儲值:'transfer', 繳卡費:'transfer', 繳信用卡費:'transfer', 手續費:'expense', 分期:'expense' }
+export const notificationKinds = [...Object.keys(kindNames),'帳單']
 
 function transaction(fields, fallback = {}) {
   const lookup = (...keys) => field(fields, ...keys)

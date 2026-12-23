@@ -8,7 +8,12 @@
     "coverage": "信用卡消費、銀行入帳與電子帳單",
     "senders": ["alerts@bank.example"],
     "subjects": ["消費通知", "入帳通知", "電子帳單"],
-    "statementCsvSubjects": ["電子帳單"]
+    "statementCsvSubjects": ["電子帳單"],
+    "notificationFormat": {
+      "fields": { "類型": ["通知類別"], "日期": ["刷卡時間"], "店家": ["特約商店"], "金額": ["消費金額"] },
+      "kinds": { "刷卡成功": "消費" },
+      "dateFormat": "roc"
+    }
   },
   {
     "id": "wallet",

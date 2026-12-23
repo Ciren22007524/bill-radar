@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { demoSources } from './demo.js'
 import { sourceDefaults } from './sync-workspace.js'
 import { validSourceSettings } from './source-config.js'
+import { mappedNotificationParser } from './notification-format.js'
 
 const oauthVariables={
   clientId:'GOOGLE_CLIENT_ID',clientSecret:'GOOGLE_CLIENT_SECRET',owner:'BILL_RADAR_OWNER',origin:'BILL_RADAR_ORIGIN'
@@ -45,6 +46,11 @@ function readGmailSources(filename) {
 export async function gmailSources(filename) {
   const sources=readGmailSources(filename)
   const adapters=new Map()
+  for (const source of sources.filter(item=>item.notificationFormat!==undefined)) {
+    if (source.parser) throw new Error('來源 '+source.id+' 請選擇通知版型或自訂解析器其中之一')
+    try { adapters.set(source.id,mappedNotificationParser(source.notificationFormat)) }
+    catch (error) { throw new Error('來源 '+source.id+'：'+error.message) }
+  }
   for (const source of sources.filter(item=>item.parser)) {
     let adapter
     try { ({ parse:adapter }=await import(pathToFileURL(resolve(source.parser)))) }

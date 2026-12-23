@@ -740,9 +740,10 @@ function saveSourceSettings(input) {
 }
 
 function sourceViews() {
-  return state.sources.map(({ id,name,initial,type,cardName,coverage,coverageTypes,senders,subjects,enabled,lastSync,error,attempt,errorStreak,issueSince,gmailLabelId }) => ({
+  return state.sources.map(({ id,name,initial,type,cardName,coverage,coverageTypes,senders,subjects,enabled,lastSync,error,attempt,errorStreak,issueSince,gmailLabelId,notificationFormat }) => ({
     id,name,initial,type,cardName,coverage,coverageTypes,senders,subjects,enabled,lastSync,error,attempt,errorStreak,issueSince,
-    customized:Object.hasOwn(state.sourceSettings || {},id),parser:adapters.has(id)?'custom':'basic',labelRestricted:Boolean(gmailLabelId),
+    customized:Object.hasOwn(state.sourceSettings || {},id),parser:notificationFormat?'mapping':adapters.has(id)?'custom':'basic',
+    labelRestricted:Boolean(gmailLabelId),
     failures:Object.values(state.messages).filter(entry => entry.source === id && (entry.status === 'error' || entry.retryError || entry.parsed?.bill?.detailIssue))
       .map(({ id,subject,error,retryError,parsed }) => ({ id,subject,error:retryError || error || parsed?.bill?.detailIssue,
         retained:Boolean(retryError),attachmentIssue:Boolean(parsed?.bill?.detailIssue) }))

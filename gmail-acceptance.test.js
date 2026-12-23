@@ -39,7 +39,8 @@ test('owner can preview, confirm, reconcile and recover Gmail sync through HTTP'
     purchaseDay+',帳單補登入帳,refund,10,TWD,refund'
   const bill='類型：帳單\n帳單期別：'+period+'\n應繳金額：90\n繳款截止日：'+due+'\n幣別：TWD\n卡片末四碼：4829'
   const messages=new Map([
-    ['bank-a',{ sender:bank,subject:'消費通知',received,body:tx('消費','測試店',100,'shared') }],
+    ['bank-a',{ sender:bank,subject:'消費通知',received,body:tx('刷卡成功','測試店',100,'shared')
+      .replace('類型：','通知類別：').replace('日期：','刷卡時間：').replace('店家：','特約商店：').replace('金額：','消費金額：') }],
     ['bank-b',{ sender:bank,subject:'消費通知',received,body:tx('消費','測試店',100,'distinct') }],
     ['wallet-a',{ sender:wallet,subject:'付款通知',received,body:tx('付款','測試店',100,'shared') }],
     ['bill',{ sender:bank,subject:'電子帳單',received,body:bill,attachment:true }],
@@ -122,6 +123,7 @@ test('owner can preview, confirm, reconcile and recover Gmail sync through HTTP'
   const first=await dashboard()
   assert.equal(first.gmailNeedsPreview,true)
   assert.deepEqual(first.sources.map(source=>source.labelRestricted),[true,false])
+  assert.equal(first.sources[0].parser,'mapping')
   assert.equal(refreshes,0)
   const range={ source:'',from:mailDay,to:mailDay }
   await post('/api/gmail-trial',range,202)
