@@ -449,7 +449,8 @@ function sourceToolsPage() {
     item.subjects.map(esc).join('、')+'</p></div></div>'+
     (item.labelRestricted?'<p class="coverage-note">僅掃描指定 Gmail 標籤</p>':'')+'<div class="section-actions source-coverage-tags">'+
     item.coverageTypes.map(kind=>'<span class="bill-status">'+coverageLabels[kind]+'</span>').join('')+'</div>'+
-    '<div class="dialog-actions"><small class="parser-label">'+(item.parser==='custom'?'部署來源解析器':'內建純文字解析器')+'</small>'+
+    '<div class="dialog-actions"><small class="parser-label">'+
+    ({ mapping:'自訂通知欄位',custom:'部署來源解析器',basic:'內建純文字解析器' })[item.parser]+'</small>'+
     actionButton('test-source','試解析',item.id)+actionButton('edit-source-rules','編輯規則',item.id,true)+'</div></article>').join('')
   return '<div class="sources-page"><section class="panel main-panel"><div class="panel-head"><div><h2>來源規則</h2><p>'+
     (model.demo?'設定用於示範郵件。':'設定會在下次同步套用。')+'</p></div>'+link('sources','來源與同步')+'</div>'+

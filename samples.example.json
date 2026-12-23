@@ -3,7 +3,7 @@
     "source": "bank",
     "sender": "alerts@bank.example",
     "subject": "消費通知",
-    "body": "類型：消費\n日期：2026-12-10 13:25\n店家：示範咖啡\n幣別：TWD\n金額：150\n卡片末四碼：4829",
+    "body": "通知類別：刷卡成功\n刷卡時間：民國115/12/10 13:25\n特約商店：示範咖啡\n幣別：TWD\n消費金額：150\n卡片末四碼：4829",
     "expected": { "transactions": [{ "kind": "expense", "day": "2026-12-10", "currency": "TWD", "amount": 15000 }] }
   },
   {

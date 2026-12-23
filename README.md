@@ -59,6 +59,8 @@ docker run --rm -p 127.0.0.1:3000:3000 -v bill-radar-data:/app/data bill-radar
 
 真實銀行及電子支付的信件格式須用去識別化樣本驗證。可在來源設定加入 `parser` 欄位，指向部署環境內的 ESM 解析模組。模組匯出同步函式 `parse(body, message)`，回傳與 `ledger.js` 一致的 `{ transactions, bill? }`，解析異常時拋出錯誤。更新解析器後，可在來源頁重跑存下的原通知。
 
+如果通知本文採「欄名：值」，可直接設定 `notificationFormat`。`fields` 以內建欄名為鍵，例如 `"店家": ["特約商店"]`，`kinds` 以原始交易類型為鍵，例如 `"刷卡成功": "消費"`，`dateFormat: "roc"` 可辨識本文的民國日期及帳單期別。幣別固定且信件省略幣別時，才能填 `defaultCurrency`。同一欄位出現不同值時會列為解析異常。可用來源設定的「試解析」或樣本指令先檢查。
+
 如已用 Gmail 篩選器將指定通知加上標籤，可在來源設定填入 `gmailLabelId`，例如 `Label_12`。可從 Gmail API 的 `users.labels.list` 結果取得標籤 ID。系統會同時檢查寄件者、主旨和該標籤，並在標籤不存在時顯示同步異常。設定後建議先跑指定月份，確認歷史通知也有標籤。
 
 用 `npm run check:samples -- samples.example.json` 跑四個範例。驗證自己的解析器時，以該格式建立私有樣本，透過 `BILL_RADAR_SOURCES` 指定來源設定，再將樣本路徑傳給命令。交易與帳單的預期金額使用整數最小貨幣單位，例如 NT$150 填 `15000`。命令只報告通過數及失敗的樣本序號，不需要真實 OAuth 憑證。
