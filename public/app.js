@@ -346,7 +346,7 @@ function billsPage() {
     (model.bills.length?'<div class="bill-table">'+model.bills.map(bill=>'<button class="bill-row" data-action="bill" data-id="'+esc(bill.mail)+'"><span class="bill-card-icon">'+icon('credit',22)+'</span><span><strong>'+esc(cardName(bill))+' •••• '+esc(bill.card)+'</strong><small>'+prettyMonth(bill.period)+'期 · '+(bill.coverage==='details'?'包含交易明細':'僅涵蓋帳單總額')+' · <em class="bill-status payment-'+bill.paymentStatus.state+'">'+paymentLabel(bill)+'</em></small></span><span class="bill-row-date">'+bill.due+'</span><strong>'+fullMoney(bill.amount,bill.currency)+'</strong>'+icon('right',17)+'</button>').join('')+'</div>':blank('bill','尚無帳單','收到符合來源設定的電子帳單後會在這裡顯示。'))+'</section>'
 }
 const coverageLabels={ expense:'消費／付款',refund:'退款',income:'入帳',transfer:'轉帳／繳費',bill:'電子帳單' }
-const runKinds={ manual:'立即同步',scheduled:'背景同步',startup:'啟動同步',replay:'指定區間重跑',trial:'試跑後匯入' }
+const runKinds={ manual:'立即同步',scheduled:'背景同步',startup:'啟動同步',replay:'指定區間重跑',trial:'試跑後匯入',retry:'本機重處理' }
 const runStates={ running:'進行中',waiting:'等待',completed:'已完成',issues:'完成，有問題',error:'失敗',interrupted:'已中斷' }
 let sampleState,syncPoll=false
 
@@ -354,7 +354,8 @@ function settingsPayload(form) {
   const fields=new FormData(form)
   return {
     id:form.dataset.id,senders:fields.get('senders'),subjects:fields.get('subjects'),coverage:fields.get('coverage'),
-    coverageTypes:fields.getAll('coverageTypes'),enabled:fields.has('enabled')
+    coverageTypes:fields.getAll('coverageTypes'),enabled:fields.has('enabled'),
+    ...(fields.has('notificationFormat')?{ notificationFormat:fields.get('notificationFormat') }:{})
   }
 }
 
@@ -365,11 +366,19 @@ function sourceRuleForm(id,draft=null) {
   const value=key=>Array.isArray(rule[key])?rule[key].join('\n'):rule[key]
   const coverage=Object.entries(coverageLabels).map(([kind,label])=>'<label class="editor-check">'+
     '<input type="checkbox" name="coverageTypes" value="'+kind+'" '+(rule.coverageTypes.includes(kind)?'checked':'')+'><span>'+label+'</span></label>').join('')
+  const format=draft?draft.notificationFormat:source.formatOverride && JSON.stringify(source.formatOverride,null,2)
+  const formatPanel=source.parser==='custom'?'':'<details'+(format?' open':'')+'><summary>通知欄位版型</summary>'+
+    '<label><span>自訂版型 JSON</span><textarea name="notificationFormat" rows="8" maxlength="8192" spellcheck="false" placeholder="'+
+    esc('{"fields":{"店家":["特約商店"]},"dateFormat":"roc"}')+'">'+esc(format || '')+'</textarea></label>'+
+    '<p>留空使用部署預設。可先試解析去識別化的樣本。</p>'+
+    (source.deployedFormat?'<details><summary>查看部署預設</summary><pre class="format-example">'+
+      esc(JSON.stringify(source.deployedFormat,null,2))+'</pre></details>':'')+'</details>'
   dialogContent(source.name+' · 來源設定',
     '<form class="editor" data-form="source-settings" data-id="'+esc(id)+'"><label><span>允許的寄件者</span><textarea name="senders" rows="3" required>'+
     esc(value('senders'))+'</textarea></label><label><span>主旨包含片語</span><textarea name="subjects" rows="4" required>'+
     esc(value('subjects'))+'</textarea></label><p>寄件者須完全相符，主旨須包含至少一個片語。每行填一項。</p>'+
     (source.labelRestricted?'<p class="coverage-note">此來源另外受部署指定的 Gmail 標籤限制，可用整批試跑驗證。</p>':'')+
+    formatPanel+
     '<fieldset class="source-coverage"><legend>涵蓋範圍</legend>'+coverage+'</fieldset>'+
     formInput('coverage','涵蓋範圍備註（選填）',rule.coverage||'','maxlength="200"')+
     '<label class="editor-check"><input type="checkbox" name="enabled" '+(rule.enabled?'checked':'')+'><span>啟用 Gmail 同步</span></label>'+
@@ -438,7 +447,7 @@ function syncHistoryPanel() {
       '</strong><small>'+syncDate(run.started)+' · 讀取 '+count+' 封</small></span><em class="bill-status">'+status+'</em>'+icon('right',16)+'</button>'
   }).join('')
   return '<section class="panel main-panel" id="sync-history-panel"><div class="panel-head"><div><h2>同步紀錄</h2><p>'+
-    (model.demo?'示範郵件 · 最近 40 次':'最近 40 次 Gmail 同步')+'</p></div>'+
+    (model.demo?'示範郵件 · 最近 40 次':'最近 40 次同步與重處理')+'</p></div>'+
     (!model.gmailNeedsPreview && model.sources.some(item=>item.enabled)?actionButton('sync-replay','指定區間重跑','',true):'')+'</div>'+
     (rows||blank('clock','尚無同步紀錄','立即同步或重跑指定日期後即可查看。'))+'</section>'
 }
@@ -586,7 +595,8 @@ function showSyncDetails(id) {
       ['新增',String(item.added)],['更新',String(item.updated)],['相同紀錄',String(item.unchanged)],['略過',String(item.skipped)],['其中為多來源規則衝突',String(item.ambiguous || 0)],['解析失敗',String(item.failed)],['帳單附件異常',String(item.detailIssues || 0)]])+
     (item.error?'<p class="issue-message">'+esc(item.error)+'</p>':'')+'</section>').join('')
   dialogContent(runKinds[run.kind]+' · '+runStates[run.status],'<p>'+syncDate(run.started)+(run.finished?' 至 '+syncDate(run.finished):'')+
-    '</p>'+rows+'<p>「讀取」包括經過寄件者、主旨與日期檢查的候選郵件。相同紀錄保持原郵件識別碼。</p>')
+    '</p>'+rows+(run.kind==='retry'?'<p>這次讀取的是已保存的通知原文。郵件識別碼保持相同。</p>':
+      '<p>「讀取」包括經過寄件者、主旨與日期檢查的候選郵件。相同紀錄保持原郵件識別碼。</p>'))
 }
 
 function replayForm() {
@@ -628,6 +638,43 @@ function syncStatusText() {
   return model.autoSync?'背景同步已啟用':'背景同步已暫停'
 }
 
+let localRetryPreview
+const retryPageSize=100
+function localRetryForm(value) {
+  const [id,rawPage]=value.split(':')
+  const source=model.sources.find(item=>item.id===id)
+  if (!source?.failures.length) { notify('這個來源目前沒有待處理通知'); return }
+  const index=Math.min(Number(rawPage) || 0,Math.ceil(source.failures.length/retryPageSize)-1)
+  const start=index*retryPageSize
+  const failures=[...source.failures].sort((a,b)=>b.received.localeCompare(a.received))
+  const rows=failures.slice(start,start+retryPageSize).map(entry=>'<label class="import-preview-row">'+
+    '<input type="checkbox" name="id" value="'+esc(entry.id)+'" checked><span><strong>'+esc(entry.subject || '無主旨')+'</strong>'+
+    '<small>'+esc(syncDate(entry.received)+' · '+entry.error)+(entry.retryAt?' · 上次處理 '+esc(syncDate(entry.retryAt)):'')+
+    '</small></span></label>').join('')
+  dialogContent('批次重處理通知','<p>'+esc(source.name)+' · 第 '+(start+1)+' 至 '+Math.min(start+retryPageSize,failures.length)+' 封，共 '+failures.length+' 封</p>'+
+    '<form class="editor" data-form="retry-preview" data-id="'+esc(id+':'+index)+'"><div class="import-preview-list">'+rows+
+    '</div><div class="dialog-actions">'+(index?actionButton('retry-source','上一頁',id+':'+(index-1)):'')+
+    (start+retryPageSize<failures.length?actionButton('retry-source','下一頁',id+':'+(index+1)):'')+submitLabel('預覽重處理')+'</div></form>')
+}
+
+async function previewLocalRetry(form,ids) {
+  if (!ids.length) { notify('請選擇至少一封通知'); return }
+  const submit=form.querySelector('[type=submit]')
+  submit.disabled=true
+  try {
+    const { rows,revision,login }=await api('/api/retry/preview',{ ids })
+    if (!form.isConnected || !dialog.open || login) return
+    localRetryPreview={ ids,revision }
+    const fixed=rows.filter(row=>!row.error).length
+    const items=rows.map(row=>'<section class="sync-run-source"><h3>'+esc(row.subject || '無主旨')+'</h3>'+
+      '<p>'+esc(row.error ? row.error+(row.retained?' · 保留既有結果':''):'可重新解析 · '+row.transactions+' 筆交易明細')+'</p>'+
+      (row.bill?kv([['帳單期別',row.bill.period],['應繳金額',fullMoney(row.bill.amount,row.bill.currency)],['截止日',row.bill.due]]):'')+'</section>').join('')
+    dialogContent('重處理預覽','<p>'+fixed+' 封可重新解析，'+(rows.length-fixed)+' 封仍需處理。確認後會沿用原郵件識別碼更新。</p>'+items+
+      '<div class="dialog-actions">'+actionButton('retry-source','返回選擇',form.dataset.id)+actionButton('commit-retry','確認重處理','',true)+'</div>')
+  } catch (error) { if (form.isConnected) notify(error.message) }
+  finally { submit.disabled=false }
+}
+
 function sourcesPage() {
   const status=syncStatusText()
   const auth=new URLSearchParams(location.search).get('auth')
@@ -635,6 +682,7 @@ function sourcesPage() {
     (!model.demo && auth?'<p class="issue-message">'+(auth==='owner'?'請使用設定的擁有者帳號。':'Gmail 授權未完成，請重新授權。')+'</p>':'')+
     model.sources.map(source=>'<article class="source-detail">'+sourceRow(source,true)+
       (source.error?'<p class="issue-message">'+icon('warning',16)+esc(source.error)+'</p>':'')+
+      (source.failures.length?'<div class="section-actions">'+actionButton('retry-source','批次重處理',source.id+':0')+'</div>':'')+
       source.failures.map(entry=>'<div class="issue-message">'+icon('warning',16)+'<span>'+esc(entry.subject)+' · '+esc(entry.error)+(entry.retained?' · 保留上次解析結果':'')+'</span><button class="button" data-action="retry" data-id="'+esc(entry.id)+'">重新處理</button></div>').join('')+
       (source.type==='wallet'?'<p class="coverage-note">錢包餘額付款須有電子支付的個別通知才會列入。</p>':'')+'</article>').join('')+
     (!model.demo?'<div class="section-actions"><a class="button" href="/auth/google">重新授權 Gmail</a><button class="button logout" data-action="logout">登出工作區</button></div>':'')+'</section><section class="panel main-panel"><div class="panel-head"><div><h2>待核對</h2><p>'+model.review.length+' 筆需要確認</p></div><span class="minor-icon">'+icon('warning',19)+'</span></div>'+
@@ -662,6 +710,7 @@ function dialogContent(title,content) {
 }
 dialog.addEventListener('close',()=>{
   restoreSelection=undefined
+  localRetryPreview=undefined
   statementUploadPreview=undefined
   if (focusReturn?.isConnected) focusReturn.focus()
 })
@@ -1810,6 +1859,7 @@ async function mutate(path,payload,success) {
     if (dialog.open) dialog.close()
     if (path==='/api/sync' && model.sources?.some(source=>source.error)) notify('同步遇到問題，請查看來源狀態')
     else if (path==='/api/retry' && model.sources?.some(source=>source.failures.some(item=>item.id===payload.id))) notify('這封通知仍無法解析')
+    else if (path==='/api/retry/commit' && model.retry) notify('已修復 '+model.retry.fixed+' 封，'+model.retry.remaining+' 封仍需處理')
     else if (model.importResult) notify(model.importResult.added!==undefined?'已匯入 '+model.importResult.added+' 筆交易':'已撤銷 '+model.importResult.removed+' 筆交易')
     else if (model.restore) notify('已加入 '+model.restore.added+' 筆，保留 '+model.restore.retained+' 筆既有紀錄')
     else notify(success)
@@ -1992,6 +2042,8 @@ document.addEventListener('click',event=>{
   if (action==='confirm-rule-delete') mutate('/api/category-rule',{ id,action:'delete' },'已刪除分類規則')
   if (action==='review') showReview(Number(id))
   if (action==='retry') mutate('/api/retry',{ id },'已重新處理通知')
+  if (action==='retry-source') localRetryForm(id)
+  if (action==='commit-retry' && localRetryPreview) mutate('/api/retry/commit',localRetryPreview,'已重新處理通知')
   if (action==='logout') mutate('/api/logout',{},'已登出')
   if (action==='resolve') {
     const item=model.review[Number(target.dataset.index)]
@@ -2004,6 +2056,7 @@ document.addEventListener('submit',async event=>{
   event.preventDefault()
   if (busy) return
   const fields=new FormData(form)
+  if (form.dataset.form==='retry-preview') await previewLocalRetry(form,fields.getAll('id'))
   if (form.dataset.form==='source-settings') mutate('/api/source-settings',settingsPayload(form),'已儲存來源設定')
   if (form.dataset.form==='source-preview') await runSourcePreview(form)
   if (form.dataset.form==='sync-replay') mutate('/api/sync-replay',Object.fromEntries(fields),'已開始整理指定區間')

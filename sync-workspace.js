@@ -4,13 +4,14 @@ import { localDate, putMessage } from './ledger.js'
 import { coverageKinds, sourceMatch, validSourceSettings } from './source-config.js'
 import { validDay } from './wealth.js'
 import { withStatementDetails } from './statement-csv.js'
+import { mappedNotificationParser } from './notification-format.js'
 
 const text=value=>typeof value==='string'?value.trim():''
 const phrases=(value,separator)=>typeof value==='string'?[...new Set(value.split(separator).map(text).filter(Boolean))]:[]
 const epoch=day=>Date.parse(day+'T00:00:00+08:00')
 const dayMs=86400000
 
-export function sourceInput(input) {
+export function sourceInput(input,previous) {
   const settings={
     senders:[...new Set(phrases(input.senders,/[\s,，;；]+/u).map(value=>value.toLowerCase()))],
     subjects:phrases(input.subjects,/\r?\n/u),
@@ -18,6 +19,18 @@ export function sourceInput(input) {
     coverage:text(input.coverage),
     enabled:input.enabled
   }
+  let notificationFormat=previous?.notificationFormat
+  if (Object.hasOwn(input,'notificationFormat')) {
+    requireInput(typeof input.notificationFormat==='string' && Buffer.byteLength(input.notificationFormat)<=8192,'請輸入 8 KB 以內的通知版型 JSON')
+    notificationFormat=undefined
+    if (input.notificationFormat.trim()) {
+      try { notificationFormat=JSON.parse(input.notificationFormat) }
+      catch { requireInput(false,'通知版型的 JSON 格式無效') }
+      try { mappedNotificationParser(notificationFormat) }
+      catch (error) { requireInput(false,error.message) }
+    }
+  }
+  if (notificationFormat!==undefined) settings.notificationFormat=notificationFormat
   requireInput(validSourceSettings(settings),'請填寫有效寄件地址、每行一個主旨片語及涵蓋範圍')
   return settings
 }
@@ -117,6 +130,31 @@ export function ingestMessage(state,message,parser,now=new Date(),stats) {
   state.messages[record.id]=record
   if (stats && record.parsed?.bill?.detailIssue) stats.detailIssues++
   return outcome
+}
+
+export function mailIssue(record) {
+  if (record.status==='error') return record.error || '通知格式無法解析'
+  return record.retryError || record.parsed?.bill?.detailIssue
+}
+
+export function planLocalRetry(state,ids,parserFor,now=new Date()) {
+  requireInput(Array.isArray(ids) && ids.length>0 && ids.length<=100 &&
+    ids.every(id=>typeof id==='string' && id.length<=128) && new Set(ids).size===ids.length,'每次請選擇 1 到 100 封不同的通知')
+  const candidates=[...ids].sort().map(id=>Object.hasOwn(state.messages,id)?state.messages[id]:undefined)
+  const sources=new Set(state.sources.map(source=>source.id))
+  requireInput(candidates.every(item=>item && sources.has(item.source) && mailIssue(item)),'待處理通知已變更，請重新選擇')
+  const changes=[]
+  const rows=[]
+  for (const before of candidates) {
+    const { record }=planIngest(state,before,parserFor(before.source),now)
+    const { id,source,subject,received,parsed,retryError }=record
+    const error=mailIssue(record)
+    const retained=Boolean(retryError || (error && parsed?.bill?.coverage==='details'))
+    rows.push({ id,source,subject,received,error,retained,transactions:parsed?.transactions.length || 0,
+      ...(parsed?.bill?{ bill:{ period:parsed.bill.period,amount:parsed.bill.amount,currency:parsed.bill.currency,due:parsed.bill.due } }:{}) })
+    changes.push({ before,record:{ ...record,retryAt:now.toISOString() } })
+  }
+  return { rows,changes }
 }
 
 export const sourceStats = (source,window) => ({

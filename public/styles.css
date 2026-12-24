@@ -444,5 +444,6 @@ button.fixed-row:hover,button.statement-row:hover { background:#faf9ff }
 .parser-label { color:var(--muted); font-size:10px; align-self:center; margin-right:auto }
 .source-coverage { border:1px solid var(--line); border-radius:9px; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px 8px; padding:8px }
 .source-coverage legend { color:var(--muted); font-size:11px; padding-inline:4px }
+.format-example { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px }
 .parse-preview-row { grid-template-columns:minmax(0,1fr) auto; }
 .sync-run-source { margin-top:10px }
