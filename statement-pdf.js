@@ -32,15 +32,18 @@ function suggestRows(text,currency) {
   const rows=[]
   let skipped=0
   for (const line of text.normalize('NFKC').split('\n')) {
-    const cells=line.trim().split(/ {2,}|\t+/)
-    const [date,title,amount,code=currency]=cells
-    if (!/^\d{4}[/-]\d{1,2}[/-]\d{1,2}(?:\s|$)/.test(date)) continue
+    const candidate=/^(\d{4}[/-]\d{1,2}[/-]\d{1,2})[ \t]+(.+)$/.exec(line.trim())
+    if (!candidate) continue
+    const [,date,details]=candidate
+    const cells=details.split(/ {2,}|\t+/)
+    const [title,amount,code=currency]=cells
     try {
       const day=dateValue(date).day
       const numeric=amount?.replace(/^\((.+)\)$/,'-$1').replace(/^−/,'-') || ''
-      const kind=numeric.startsWith('-')?'refund':'expense'
+      const payment=/^(?:本期繳款|信用卡繳款|繳信用卡費|繳卡費|payment received|payment thank you)$/iu.test(title)
+      const kind=payment?'transfer':numeric.startsWith('-')?'refund':'expense'
       const unsigned=numeric.replace(/^[+-]/,'')
-      if (cells.length<3 || cells.length>4 || !title || title.length>120 || code!==currency || !money(unsigned,currency) || rows.length>=400) {
+      if (cells.length<2 || cells.length>3 || !title || title.length>120 || code!==currency || !money(unsigned,currency) || rows.length>=400) {
         skipped++
         continue
       }

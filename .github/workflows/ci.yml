@@ -18,8 +18,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: sudo apt-get update && sudo apt-get install -y poppler-utils
-      - run: npm test
       - run: npm run check:samples -- samples.example.json
       - run: docker build -t bill-radar:ci .
+      - run: docker run --rm --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/workspace,readonly" -w /workspace bill-radar:ci npm test
       - run: docker run --rm bill-radar:ci npm run check:setup
