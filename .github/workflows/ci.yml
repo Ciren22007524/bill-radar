@@ -18,6 +18,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: sudo apt-get update && sudo apt-get install -y poppler-utils
       - run: npm test
       - run: npm run check:samples -- samples.example.json
       - run: docker build -t bill-radar:ci .

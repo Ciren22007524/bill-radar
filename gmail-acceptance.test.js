@@ -203,6 +203,22 @@ test('owner can preview, confirm, reconcile and recover Gmail sync through HTTP'
   assert.equal((await summary()).coverage,'total')
   assert.ok(!(await dashboard()).transactions.some(item=>item.title==='補匯項目'))
 
+  if ((await dashboard()).statementPdfEnabled) {
+    const id=supplement.id
+    const pdf=(await readFile(new URL('./test/fixtures/statement-readable.pdf',import.meta.url))).toString('base64')
+    const draft=await post('/api/statement-pdf/extract',{ id,pdf })
+    assert.equal(draft.suggested,2)
+    assert.equal((await summary()).coverage,'total')
+    const upload={ id,csv:draft.csv,origin:'pdf' }
+    const proposed=await post('/api/statement-csv/preview',upload)
+    const importedPdf=await post('/api/statement-csv/commit',{ ...upload,revision:proposed.revision })
+    assert.equal(importedPdf.bills.find(item=>item.mail===id).detailOrigin,'pdf')
+    const stored=(await disk()).messages[id].statementUpload
+    assert.equal(stored.text,draft.csv)
+    assert.equal(stored.pdf,undefined)
+    await post('/api/statement-csv/remove',{ id,confirm:true })
+  }
+
   const backup=await get('/api/backup')
   const legacyText=tx('消費','修復後的交易',77,'recovered').replace('店家：','店名代號：')
   backup.records.messages['gmail-legacy-parse']={ id:'gmail-legacy-parse',source:'bank',status:'error',received:new Date(received).toISOString(),
