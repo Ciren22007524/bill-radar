@@ -74,7 +74,7 @@ function header() {
     (active==='transactions'?actionButton('new-transaction','補登交易','',true):active==='recurring'?actionButton('new-subscription','新增固定支出','',true):'')+
     (active==='installments'?actionButton('new-installment','新增分期','',true):active==='accounts'?actionButton('new-account','新增帳戶','',true):active==='balance-checks' && model.accounts.accounts.length?actionButton('new-balance-check','新增核對','',true):'')+
     (active==='alerts'?'':alertShortcut())+
-    (model.gmailReauthorize?'<a class="button primary" href="/auth/google">重新授權 Gmail</a>':
+    (!model.connected || model.gmailReauthorize?'<a class="button primary" href="/auth/google">'+(model.connected?'重新授權 Gmail':'連線 Gmail')+'</a>':
       model.gmailNeedsPreview?actionButton('gmail-trial','開始 Gmail 試跑','',true):
       '<button type="button" class="button sync-button" data-action="sync" '+(busy?'disabled aria-busy="true"':'')+'>'+icon('refresh',17)+'<span>'+(busy?'同步中…':'立即同步')+'</span></button>')+'</div></header>'
 }
@@ -448,7 +448,7 @@ function syncHistoryPanel() {
   }).join('')
   return '<section class="panel main-panel" id="sync-history-panel"><div class="panel-head"><div><h2>同步紀錄</h2><p>'+
     (model.demo?'示範郵件 · 最近 40 次':'最近 40 次同步與重處理')+'</p></div>'+
-    (!model.gmailNeedsPreview && model.sources.some(item=>item.enabled)?actionButton('sync-replay','指定區間重跑','',true):'')+'</div>'+
+    (canReplay() && model.sources.some(item=>item.enabled)?actionButton('sync-replay','指定區間重跑','',true):'')+'</div>'+
     (rows||blank('clock','尚無同步紀錄','立即同步或重跑指定日期後即可查看。'))+'</section>'
 }
 
@@ -466,10 +466,12 @@ function sourceToolsPage() {
     sourceActions()+rows+'</section>'+syncHistoryPanel()+'</div>'
 }
 
+const canReplay=()=>model.connected && !model.gmailNeedsPreview && !model.gmailReauthorize
+
 function sourceActions() {
-  return '<div class="section-actions">'+actionButton('gmail-trial','整批試跑')+
+  return '<div class="section-actions">'+(model.connected && !model.gmailReauthorize?actionButton('gmail-trial','整批試跑'):'')+
     actionButton('source-coverage','每月涵蓋檢查')+
-    (!model.demo && !model.gmailNeedsPreview?actionButton('auto-sync',model.autoSync?'暫停背景同步':'啟用背景同步'):'')+'</div>'
+    (!model.demo && canReplay()?actionButton('auto-sync',model.autoSync?'暫停背景同步':'啟用背景同步'):'')+'</div>'
 }
 
 function trialForm() {
@@ -546,7 +548,7 @@ async function showCoverage(period=current()) {
           ['明細已配對',source.bills.matched],['明細已補登',source.bills.backfilled],['明細待核對',source.bills.review],['明細已略過',source.bills.ignored]])+
         (source.scan.rulesChanged?'<p class="coverage-note">來源規則已更新，請依目前規則補抓。</p>':'')+
         source.scan.gaps.map(({ from,to })=>'<div class="section-actions"><span>'+esc(from===to?from:from+' 至 '+to)+'</span>'+
-          (source.enabled && !model.gmailNeedsPreview?actionButton('fill-scan-gap','補抓這段日期',[source.source,from,to,period].join('/')):'')+'</div>').join('')+
+          (source.enabled && canReplay()?actionButton('fill-scan-gap','補抓這段日期',[source.source,from,to,period].join('/')):'')+'</div>').join('')+
         '</section>'
     }).join('')
     dialogContent('每月涵蓋檢查',panel+'<p>掃描範圍按台北時間計算，截至昨天。「已完整掃描」的日期可能沒有通知。郵件按收到月份統計，帳單按期別統計。</p>'+sections)
@@ -633,6 +635,7 @@ async function refreshSyncHistory() {
 
 function syncStatusText() {
   if (model.demo) return '示範資料'
+  if (!model.connected) return 'Gmail 尚未連線'
   if (model.gmailReauthorize) return 'Gmail 授權已失效'
   if (model.gmailNeedsPreview) return '等待首次試跑'
   return model.autoSync?'背景同步已啟用':'背景同步已暫停'
@@ -685,7 +688,9 @@ function sourcesPage() {
       (source.failures.length?'<div class="section-actions">'+actionButton('retry-source','批次重處理',source.id+':0')+'</div>':'')+
       source.failures.map(entry=>'<div class="issue-message">'+icon('warning',16)+'<span>'+esc(entry.subject)+' · '+esc(entry.error)+(entry.retained?' · 保留上次解析結果':'')+'</span><button class="button" data-action="retry" data-id="'+esc(entry.id)+'">重新處理</button></div>').join('')+
       (source.type==='wallet'?'<p class="coverage-note">錢包餘額付款須有電子支付的個別通知才會列入。</p>':'')+'</article>').join('')+
-    (!model.demo?'<div class="section-actions"><a class="button" href="/auth/google">重新授權 Gmail</a><button class="button logout" data-action="logout">登出工作區</button></div>':'')+'</section><section class="panel main-panel"><div class="panel-head"><div><h2>待核對</h2><p>'+model.review.length+' 筆需要確認</p></div><span class="minor-icon">'+icon('warning',19)+'</span></div>'+
+    (!model.demo?'<div class="section-actions"><a class="button" href="/auth/google">'+(model.connected?'重新授權 Gmail':'連線 Gmail')+'</a>'+
+    (model.connected?actionButton('disconnect-gmail','解除 Gmail 連線'):'')+
+    '<button class="button logout" data-action="logout">登出工作區</button></div>':'')+'</section><section class="panel main-panel"><div class="panel-head"><div><h2>待核對</h2><p>'+model.review.length+' 筆需要確認</p></div><span class="minor-icon">'+icon('warning',19)+'</span></div>'+
     (model.review.length?model.review.map((item,index)=>'<button class="review-row" data-action="review" data-id="'+index+'"><span class="transaction-icon peach">'+icon('warning',18)+'</span><span><strong>'+esc(item.entry.title)+'</strong><small>'+esc(sourceName(item.entry.source))+' · '+({ classification:'入帳用途待分類', duplicate:'可能重複的通知', statement:'帳單明細待比對' })[item.type]+'</small></span><strong>'+fullMoney(item.entry.amount,item.entry.currency)+'</strong>'+icon('right',16)+'</button>').join(''):blank('check','所有交易均已核對','需要確認的交易會在這裡顯示。'))+'</section>'+
     '<section class="panel main-panel data-panel"><div class="panel-head"><div><h2>匯出與備份</h2><p>匯出交易，或合併還原相同來源設定的帳務備份。</p></div><span class="minor-icon">'+icon('shield',19)+'</span></div>'+
     '<div class="section-actions"><a class="button" href="/api/export.csv" download>匯出全部交易 CSV</a><a class="button" href="/api/backup" download>下載 JSON 備份</a>'+
@@ -694,7 +699,10 @@ function sourcesPage() {
 function render(focus = '') {
   if (model?.login) {
     const auth = new URLSearchParams(location.search).get('auth')
-    app.innerHTML = '<main class="signin">'+brand()+'<h1>登入帳單雷達</h1><p>使用工作區擁有者的 Google 帳號登入並授權讀取財務通知。</p>'+(auth?'<p class="issue-message">'+(auth==='owner'?'請使用設定的擁有者帳號。':'授權未完成，請重新登入。')+'</p>':'')+'<a class="button primary" href="/auth/google">'+icon('inbox',19)+'使用 Google 登入</a></main>'
+    app.innerHTML = '<main class="signin">'+brand()+'<h1>登入帳單雷達</h1><p>使用工作區擁有者的 Google 帳號登入。登入後可在來源頁設定 Gmail 同步。</p>'+
+      (auth?'<p class="issue-message">'+(auth==='owner'?'請使用設定的擁有者帳號。':'登入或授權未完成，請重試。')+'</p>':'')+
+      '<div class="section-actions"><a class="button primary" href="/auth/login">使用 Google 登入</a>'+
+      '<a class="button" href="/auth/google">'+icon('inbox',19)+'登入並連線 Gmail</a></div></main>'
     return
   }
   if (!model) return
@@ -1937,6 +1945,10 @@ document.addEventListener('click',event=>{
   if (action==='source-coverage') showCoverage(id || current())
   if (action==='fill-scan-gap') fillScanGap(id)
   if (action==='auto-sync') mutate('/api/gmail-auto-sync',{ enabled:!model.autoSync },model.autoSync?'已暫停背景同步':'已啟用背景同步')
+  if (action==='disconnect-gmail') dialogContent('解除 Gmail 連線？',
+    '<p>撤銷帳單雷達的 Gmail 授權並停止背景同步。已保存的帳單和交易仍可查閱。</p><div class="dialog-actions">'+
+    actionButton('confirm-disconnect-gmail','確認解除連線','',true)+'</div>')
+  if (action==='confirm-disconnect-gmail') mutate('/api/gmail-disconnect',{ confirm:true },'已解除 Gmail 連線')
   if (action==='sync-details') showSyncDetails(id)
   if (action==='sync-replay') replayForm()
   if (action==='bill') showBill(id)

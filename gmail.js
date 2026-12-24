@@ -26,6 +26,16 @@ export function getProfile(access) {
   return json('https://openidconnect.googleapis.com/v1/userinfo', { headers:{ Authorization:'Bearer ' + access } })
 }
 
+export async function revokeGmail(refresh) {
+  const response=await fetch('https://oauth2.googleapis.com/revoke',{
+    method:'POST',body:new URLSearchParams({ token:refresh }),signal:AbortSignal.timeout(20_000)
+  })
+  if (response.ok) return
+  const payload=await response.json().catch(()=>null)
+  if (response.status===400 && payload?.error==='invalid_token') return
+  throw new Error('Google 授權撤銷失敗（HTTP '+response.status+'）')
+}
+
 function header(message, name) {
   return (message.payload?.headers || []).find(item => item.name.toLowerCase() === name)?.value || ''
 }
