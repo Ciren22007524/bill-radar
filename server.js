@@ -20,24 +20,33 @@ import { exchangeReport, holdingInput, holdingsView, isCurrency, netWorth, rateI
 import { scheduleInput, scheduledCashflow } from './cash-schedules.js'
 
 import { sourceMatch } from './source-config.js'
-import { ingestMessage, planIngest, replayInput, samplePreview, sourceDefaults, sourceInput, sourceStats, syncInterval } from './sync-workspace.js'
+import { ingestMessage, mailIssue, planIngest, planLocalRetry, replayInput, samplePreview, sourceDefaults, sourceInput, sourceStats, syncInterval } from './sync-workspace.js'
 import { localBackups, sourceCoverage } from './recovery.js'
 import { addScan, scanCoverage } from './sync-coverage.js'
 import { appendAudit, auditReason, transactionHistory } from './transaction-audit.js'
 
 import { deploymentSettings } from './deployment.js'
+import { mappedNotificationParser } from './notification-format.js'
 
 const env=process.env
 const { mode,port,syncIntervalMs,directory,sources:configured,adapters,config }=await deploymentSettings(env)
 const real=mode==='gmail'
 const push=configurePush(env,real && config.origin.startsWith('https:'))
-const parserFor=source=>adapters.get(source) || parse
 mkdirSync(directory,{ recursive:true, mode:0o700 })
 const filename = resolve(directory,real ? 'gmail.json' : 'demo.json')
 let state
 try { state = JSON.parse(readFileSync(filename,'utf8')) }
 catch (error) { if (error.code !== 'ENOENT') throw error }
 state ||= { messages:{}, decisions:{}, classifications:{}, statementDecisions:{}, sources:[] }
+const mappedParsers=new WeakMap()
+function parserFor(id,source=state.sources.find(item=>item.id===id)) {
+  if (source?.parser) return adapters.get(id)
+  if (!source?.notificationFormat) return parse
+  const format=source.notificationFormat
+  if (!mappedParsers.has(format)) mappedParsers.set(format,mappedNotificationParser(format))
+  return mappedParsers.get(format)
+}
+
 function configuredSources(settings=state.sourceSettings) {
   return configured.map(source=>{
     const { lastSync,error,attempt,errorStreak,issueSince }=state.sources.find(item=>item.id===source.id) || {}
@@ -199,9 +208,10 @@ const hash = value => createHash('sha256').update(value).digest()
 const gmailNeedsPreview=()=>real && state.autoSync===false && !state.gmailSyncSince
 let trial
 const trialLifetime=20*60_000
-const ruleSignature=()=>JSON.stringify(state.sources.map(({ id,enabled,senders,subjects,statementCsvSubjects,gmailLabelId })=>
-  ({ id,enabled,senders,subjects,statementCsvSubjects,gmailLabelId })))
-const scanRevision=()=>hash(ruleSignature()).toString('hex')
+const scanRules=()=>state.sources.map(({ id,enabled,senders,subjects,statementCsvSubjects,gmailLabelId })=>
+  ({ id,enabled,senders,subjects,statementCsvSubjects,gmailLabelId }))
+const ruleSignature=()=>JSON.stringify([scanRules(),state.sources.map(source=>source.notificationFormat)])
+const scanRevision=()=>hash(JSON.stringify(scanRules())).toString('hex')
 function currentTrial() {
   if (trial?.expires<=Date.now()) trial=undefined
   return trial
@@ -225,6 +235,7 @@ function startTrial(input) {
   window.until=Math.min(window.until,started.getTime()+1)
   const sources=state.sources.slice()
   const targets=sources.filter(source=>source.enabled && (!replay.source || source.id===replay.source))
+  const parsers=new Map(targets.map(source=>[source.id,parserFor(source.id,source)]))
   const job={ id:randomUUID(),status:'running',started:started.toISOString(),expires:started.getTime()+trialLifetime,
     rules:ruleSignature(),window,sources:targets.map(source=>sourceStats(source,window)),rows:[],changes:new Map() }
   const baseline={ messages:{ ...state.messages } }
@@ -239,7 +250,7 @@ function startTrial(input) {
     const collect=message=>{
       bytes+=Buffer.byteLength(message.body)+Buffer.byteLength(message.attachment?.text || '')
       requireInput(bytes<=backupLimit,'通知內容超出試跑容量，請縮短日期範圍')
-      const { outcome,record }=planIngest(baseline,message,parserFor(message.source))
+      const { outcome,record }=planIngest(baseline,message,parsers.get(message.source))
       const summary={ source:record.source,subject:record.subject,received:record.received,outcome }
       if (outcome==='failed') summary.error=record.retryError || record.error
       else {
@@ -730,23 +741,59 @@ function updateCsvTemplate(input) {
   persist({ csvTemplates })
 }
 
+function sourceDraft(source,input) {
+  requireInput(!source.parser || !Object.hasOwn(input,'notificationFormat'),'此來源使用部署指定的自訂解析器')
+  return sourceInput(input,state.sourceSettings?.[source.id])
+}
+
 function saveSourceSettings(input) {
-  requireInput(state.sources.some(item=>item.id===input.id),'找不到指定來源')
+  const source=state.sources.find(item=>item.id===input.id)
+  requireInput(source,'找不到指定來源')
   const sourceSettings={ ...state.sourceSettings }
   if (input.action==='reset') delete sourceSettings[input.id]
-  else sourceSettings[input.id]=sourceInput(input)
+  else sourceSettings[input.id]=sourceDraft(source,input)
   const sources=configuredSources(sourceSettings)
   persist({ sourceSettings,sources })
 }
 
+function retryPlan(ids,now) {
+  const plan=planLocalRetry(state,ids,parserFor,now)
+  const baseline=plan.changes.map(({ before,record:{ retryAt,...record } })=>[before,record])
+  return { ...plan,revision:hash(JSON.stringify(baseline)).toString('hex') }
+}
+
+function applyRetry(plan,now) {
+  const messages={ ...state.messages }
+  for (const { record } of plan.changes) messages[record.id]=record
+  const sources=[...Map.groupBy(plan.rows,row=>row.source)].map(([source,rows])=>{
+    const days=rows.map(row=>localDate(new Date(row.received))).sort()
+    const stats=sourceStats({ id:source },{ fromDay:days[0],toDay:days.at(-1) })
+    stats.read=rows.length
+    stats.updated=rows.filter(row=>!row.error).length
+    stats.failed=rows.filter(row=>row.error && !messages[row.id].parsed?.bill?.detailIssue).length
+    stats.detailIssues=rows.length-stats.updated-stats.failed
+    stats.state=stats.failed || stats.detailIssues?'issues':'completed'
+    return stats
+  })
+  const finished=now.toISOString()
+  const status=sources.some(source=>source.state==='issues')?'issues':'completed'
+  const run={ id:randomUUID(),kind:'retry',started:finished,finished,status,sources }
+  persist({ messages,syncRuns:[run,...(state.syncRuns || [])].slice(0,40) },'retry')
+  const fixed=plan.rows.filter(row=>!row.error).length
+  return { fixed,remaining:plan.rows.length-fixed }
+}
+
 function sourceViews() {
-  return state.sources.map(({ id,name,initial,type,cardName,coverage,coverageTypes,senders,subjects,enabled,lastSync,error,attempt,errorStreak,issueSince,gmailLabelId,notificationFormat }) => ({
+  return state.sources.map(({ id,name,initial,type,cardName,coverage,coverageTypes,senders,subjects,enabled,lastSync,error,attempt,errorStreak,issueSince,gmailLabelId,notificationFormat,parser }) => ({
     id,name,initial,type,cardName,coverage,coverageTypes,senders,subjects,enabled,lastSync,error,attempt,errorStreak,issueSince,
-    customized:Object.hasOwn(state.sourceSettings || {},id),parser:notificationFormat?'mapping':adapters.has(id)?'custom':'basic',
+    customized:Object.hasOwn(state.sourceSettings || {},id),parser:parser?'custom':notificationFormat?'mapping':'basic',
+    formatOverride:state.sourceSettings?.[id]?.notificationFormat,
+    deployedFormat:configured.find(item=>item.id===id)?.notificationFormat,
     labelRestricted:Boolean(gmailLabelId),
-    failures:Object.values(state.messages).filter(entry => entry.source === id && (entry.status === 'error' || entry.retryError || entry.parsed?.bill?.detailIssue))
-      .map(({ id,subject,error,retryError,parsed }) => ({ id,subject,error:retryError || error || parsed?.bill?.detailIssue,
-        retained:Boolean(retryError),attachmentIssue:Boolean(parsed?.bill?.detailIssue) }))
+    failures:Object.values(state.messages).filter(entry=>entry.source===id && mailIssue(entry))
+      .map(entry=>({ id:entry.id,subject:entry.subject,received:entry.received,retryAt:entry.retryAt,error:mailIssue(entry),
+        retained:Boolean(entry.retryError || entry.parsed?.bill?.detailIssue && entry.parsed.bill.coverage==='details'),
+        attachmentIssue:Boolean(entry.parsed?.bill?.detailIssue) }))
   }))
 }
 
@@ -952,6 +999,8 @@ export const server = createServer(async (request,response) => {
       if (request.method !== 'POST') return data(response,{ error:'找不到此功能' },404)
       if (request.headers['sec-fetch-site'] === 'cross-site' || (real && request.headers.origin !== config.origin) || !request.headers['content-type']?.startsWith('application/json')) return data(response,{ error:'要求無效' },403)
       const limit=['/api/restore','/api/restore-preview'].includes(path)?backupLimit:
+        path.startsWith('/api/retry/')?16*1024:
+        path==='/api/source-settings'?32*1024:
         path.startsWith('/api/import/') || path.startsWith('/api/statement-csv/')?importRequestLimit:path==='/api/source-preview'?512*1024:8192
       const input = await readInput(request,limit)
       if (path === '/api/import/columns') return data(response,describeCsv(input.csv))
@@ -967,8 +1016,8 @@ export const server = createServer(async (request,response) => {
       if (path === '/api/source-preview') {
         const source=state.sources.find(item=>item.id===input.id)
         requireInput(source,'找不到指定來源')
-        const rules=input.draft?{ ...source,...sourceInput(input.draft) }:source
-        const sample=samplePreview(rules,input,parserFor(source.id))
+        const rules=input.draft?configuredSources({ ...state.sourceSettings,[source.id]:sourceDraft(source,input.draft) }).find(item=>item.id===source.id):source
+        const sample=samplePreview(rules,input,parserFor(source.id,rules))
         const matching=matchingSources(state.sources.map(item=>item.id===source.id?rules:item),input.sender,input.subject)
         sample.rule.conflicts=matching.length>1 && matching.some(item=>item.id===source.id)?matching.map(item=>item.id):[]
         return data(response,sample)
@@ -1083,13 +1132,20 @@ export const server = createServer(async (request,response) => {
         requireInput(!gmailNeedsPreview(),'請先完成 Gmail 試跑及確認匯入')
         requireInput(state.sources.some(item=>item.enabled),'請先啟用至少一個同步來源')
         await runSync('manual')
-      } else if (path === '/api/retry') {
+      } else if (path === '/api/retry/preview') {
+        const { rows,revision }=retryPlan(input.ids,new Date())
+        return data(response,{ rows,revision })
+      } else if (path === '/api/retry' || path === '/api/retry/commit') {
         if (pending) return data(response,{ error:'請等目前同步完成，再重新處理通知' },409)
-        const record = state.messages[input.id]
-        if (!record || !(record.status === 'error' || record.retryError || record.parsed?.bill?.detailIssue)) return data(response,{ error:'找不到待重試的通知' },404)
-        const batch={ messages:{ ...state.messages } }
-        const outcome=ingestMessage(batch,record,parserFor(record.source))
-        persist(batch,outcome==='updated'?'retry':undefined)
+        if (path==='/api/retry') {
+          const record=Object.hasOwn(state.messages,input.id)?state.messages[input.id]:null
+          if (!record || !mailIssue(record)) return data(response,{ error:'找不到待重試的通知' },404)
+        }
+        const now=new Date()
+        const plan=retryPlan(path==='/api/retry'?[input.id]:input.ids,now)
+        if (path==='/api/retry/commit') requireInput(input.revision===plan.revision,'通知已變更，請重新預覽')
+        const retry=applyRetry(plan,now)
+        return data(response,{ ...snapshot(),retry })
       } else if (path === '/api/review') {
         const view=ledger(state)
         if (input.type==='statement' && input.choice==='reset') {

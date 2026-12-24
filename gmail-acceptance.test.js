@@ -188,6 +188,43 @@ test('owner can preview, confirm, reconcile and recover Gmail sync through HTTP'
   assert.equal((await summary()).coverage,'total')
   assert.ok(!(await dashboard()).transactions.some(item=>item.title==='補匯項目'))
 
+  const backup=await get('/api/backup')
+  const legacyText=tx('消費','修復後的交易',77,'recovered').replace('店家：','店名代號：')
+  backup.records.messages['gmail-legacy-parse']={ id:'gmail-legacy-parse',source:'bank',status:'error',received:new Date(received).toISOString(),
+    subject:'舊版解析失敗通知',body:legacyText,error:'舊版格式尚未支援' }
+  const restore=await post('/api/restore-preview',{ backup })
+  await post('/api/restore',{ backup,revision:restore.revision,confirm:true })
+  const bankRules=(await dashboard()).sources[0]
+  const format={ ...bankRules.deployedFormat,fields:{ ...bankRules.deployedFormat.fields,店家:['特約商店','店名代號'] } }
+  const draft={ id:'bank',senders:bankRules.senders.join('\n'),subjects:bankRules.subjects.join('\n'),coverageTypes:bankRules.coverageTypes,
+    coverage:bankRules.coverage,enabled:true,notificationFormat:JSON.stringify(format) }
+  const bare=await post('/api/source-preview',{ id:'bank',body:legacyText })
+  assert.ok(bare.error)
+  const sample=await post('/api/source-preview',{ id:'bank',body:legacyText,draft })
+  assert.equal(sample.parsed.transactions[0].title,'修復後的交易')
+  assert.equal((await dashboard()).sources[0].formatOverride,undefined)
+  await post('/api/source-settings',{ ...draft,notificationFormat:'{"fields":{"未知欄位":["名稱"]}}' },400)
+  await post('/api/source-settings',draft)
+  assert.deepEqual((await get('/api/backup')).records.sourceSettings.bank.notificationFormat,format)
+  const ids=['gmail-legacy-parse','gmail-bad-format']
+  const fetchesBefore=refreshes
+  const retried=await post('/api/retry/preview',{ ids })
+  assert.equal(retried.rows.filter(row=>!row.error).length,1)
+  assert.equal((await disk()).messages['gmail-legacy-parse'].status,'error')
+  assert.equal(retried.rows.some(row=>Object.hasOwn(row,'body')),false)
+  await post('/api/retry/commit',{ ids,revision:'stale' },400)
+  const repaired=await post('/api/retry/commit',{ ids,revision:retried.revision })
+  assert.deepEqual(repaired.retry,{ fixed:1,remaining:1 })
+  assert.equal(repaired.syncRuns[0].kind,'retry')
+  assert.ok(repaired.transactions.some(item=>item.title==='修復後的交易'))
+  assert.equal((await disk()).messages['gmail-legacy-parse'].id,'gmail-legacy-parse')
+  assert.ok((await disk()).messages['gmail-bad-format'].retryAt)
+  assert.equal(refreshes,fetchesBefore)
+  await post('/api/retry/commit',{ ids,revision:retried.revision },400)
+  const cleared=await post('/api/source-settings',{ ...draft,notificationFormat:'' })
+  assert.equal(cleared.sources[0].formatOverride,undefined)
+  assert.equal(cleared.sources[0].parser,'mapping')
+
   messages.set('background',{ sender:bank,subject:'消費通知',received:Date.now(),body:tx('消費','背景通知',200,'background') })
   await post('/api/gmail-auto-sync',{ enabled:true })
   await post('/api/logout',{})
