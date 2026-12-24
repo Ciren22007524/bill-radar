@@ -22,9 +22,10 @@ test('readable PDF suggestions transfer only compatible rows into statement CSV 
 test('date and merchant remain separate when Poppler narrows a Traditional Chinese column',{ skip:!canReadStatementPdf() },async ()=>{
   const input=(await readFile(new URL('./test/fixtures/statement-traditional-chinese.pdf',import.meta.url))).toString('base64')
   const result=await extractStatementPdf(input,'TWD')
-  assert.equal(result.suggested,1)
+  assert.equal(result.suggested,2)
   assert.equal(result.skipped,0)
-  const [row]=csvStatementRows(result.csv,{ currency:'TWD',card:'4829' },'2025-04-30')
+  const [row,payment]=csvStatementRows(result.csv,{ currency:'TWD',card:'4829' },'2025-04-30')
   assert.equal(row.title,'範例商店')
   assert.equal(row.amount,35000)
+  assert.equal(payment.kind,'transfer')
 })

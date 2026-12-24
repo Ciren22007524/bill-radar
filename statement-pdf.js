@@ -40,7 +40,8 @@ function suggestRows(text,currency) {
     try {
       const day=dateValue(date).day
       const numeric=amount?.replace(/^\((.+)\)$/,'-$1').replace(/^−/,'-') || ''
-      const kind=numeric.startsWith('-')?'refund':'expense'
+      const payment=/^(?:本期繳款|信用卡繳款|繳信用卡費|繳卡費|payment received|payment thank you)$/iu.test(title)
+      const kind=payment?'transfer':numeric.startsWith('-')?'refund':'expense'
       const unsigned=numeric.replace(/^[+-]/,'')
       if (cells.length<2 || cells.length>3 || !title || title.length>120 || code!==currency || !money(unsigned,currency) || rows.length>=400) {
         skipped++

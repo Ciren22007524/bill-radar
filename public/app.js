@@ -1787,7 +1787,7 @@ function editStatementPdfRows() {
   if (!statementPdfDraft) return
   const { id,name,text,csv,suggested,skipped }=statementPdfDraft
   dialogContent('檢查 PDF 明細','<p>'+esc(name)+' · 建議 '+suggested+' 筆，'+skipped+' 行日期開頭的文字待整理。</p>'+
-    '<p>請和原帳單核對每筆交易、退款與幣別。您可編輯 CSV、新增資料列，再預覽對帳。</p>'+
+    '<p>請和原帳單核對每筆交易的類型與幣別。可編輯 CSV、新增資料列，再預覽對帳。</p>'+
     '<details'+(!suggested?' open':'')+'><summary>查看擷取的 PDF 文字</summary><pre class="format-example">'+esc(text)+'</pre></details>'+
     '<form class="editor" data-form="pdf-rows" data-id="'+esc(id)+'"><label><span>明細 CSV</span>'+
     '<textarea name="csv" rows="9" required>'+esc(csv)+'</textarea></label>'+
