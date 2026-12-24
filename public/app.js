@@ -720,6 +720,7 @@ dialog.addEventListener('close',()=>{
   restoreSelection=undefined
   localRetryPreview=undefined
   statementUploadPreview=undefined
+  statementPdfDraft=undefined
   if (focusReturn?.isConnected) focusReturn.focus()
 })
 dialog.addEventListener('click',event=>{ if (event.target===dialog) dialog.close() })
@@ -1717,7 +1718,7 @@ function showBill(id) {
     ...(isPaid?[['繳款紀錄日',date]]:[]),...(mail?[['繳款通知 ID',mail]]:[]),
     ['涵蓋範圍',bill.coverage==='details'?'包含 '+bill.count+' 筆帳單明細':'僅帳單總額，明細涵蓋依交易通知'],
     ...(bill.detailSource==='csv'?[['明細來源','郵件 CSV 附件']]:[]),
-    ...(bill.detailSource==='upload'?[['明細來源','手動上傳 CSV']]:[]),
+    ...(bill.detailSource==='upload'?[['明細來源',bill.detailOrigin==='pdf'?'由 PDF 整理':'手動上傳 CSV']]:[]),
     ['來源',sourceName(bill.source)],['郵件 ID',bill.mail]]
   const reminder=['soon','pending'].includes(state)?'<a class="button" href="/api/reminder.ics?bill='+encodeURIComponent(bill.key)+'" download>'+icon('calendar',16)+'下載日曆提醒</a>':''
   dialogContent(cardName(bill),kv(rows)+
@@ -1725,6 +1726,7 @@ function showBill(id) {
     (noticeCandidates>1?'<p class="issue-message">有多封可能的繳款通知，請確認實際繳款狀態。</p>':'')+
     '<div class="dialog-actions">'+reminder+
       (bill.coverage==='total' || bill.detailSource==='upload'?actionButton('statement-upload',bill.detailSource==='upload'?'更換明細 CSV':'上傳明細 CSV',id):'')+
+      (model.statementPdfEnabled && (bill.coverage==='total' || bill.detailSource==='upload')?actionButton('statement-pdf','從 PDF 擷取明細',id):'')+
       (bill.detailSource==='upload'?actionButton('remove-statement-upload','移除上傳明細',id):'')+
       (isPaid?actionButton(manual?'bill-auto':'bill-open',manual?'取消手動標記':'標記待繳',bill.key):
       state==='no-due'?'':actionButton('bill-paid','標記已繳',bill.key,true))+
@@ -1734,6 +1736,7 @@ function showBill(id) {
       .map(row=>actionButton('plan-bill-row','規劃分期 · '+esc(row.title),row.id)).join('')+'</div>':''))
 }
 let statementUploadPreview
+let statementPdfDraft
 function statementUploadForm(id) {
   const bill=model.bills.find(item=>item.mail===id)
   if (!bill) return
@@ -1751,21 +1754,64 @@ async function previewStatementUpload(form,file) {
   try {
     const { id }=form.dataset
     const csv=await readCsvText(file)
-    const preview=await api('/api/statement-csv/preview',{ id,csv })
-    if (!form.isConnected || !dialog.open || preview.login) return
-    statementUploadPreview={ id,csv,revision:preview.revision }
-    const bill=model.bills.find(item=>item.mail===id)
-    const labels={ matched:'已配對',backfilled:'將補登',review:'待核對',ignored:'已略過' }
-    const rows=preview.rows.map(row=>'<div class="statement-row"><span><strong>'+esc(row.title)+'</strong><small>'+esc(row.day)+
-      '</small></span><strong>'+fullMoney(row.kind==='refund'?-row.amount:row.amount,bill.currency)+'</strong>'+
-      '<em class="bill-status">'+labels[row.status]+'</em></div>').join('')
-    dialogContent('預覽帳單對帳','<p>'+esc(file.name)+'</p>'+kv([
-      ['明細淨額',fullMoney(preview.net,bill.currency)],['應繳與明細差額',fullMoney(preview.difference,bill.currency)]
-    ])+'<div class="statement-table">'+rows+'</div><div class="dialog-actions">'+actionButton('statement-upload','重新選檔',id)+
-      actionButton('confirm-statement-upload','確認匯入明細',id,true)+'</div>')
+    await showStatementUploadPreview(form,{ id,csv },file.name)
   } catch (error) {
     notify(error instanceof TypeError?'請使用 UTF-8 或 Big5 編碼的 CSV':error.message)
   } finally { submit.disabled=false }
+}
+
+async function showStatementUploadPreview(form,payload,name) {
+  const preview=await api('/api/statement-csv/preview',payload)
+  if (!form.isConnected || !dialog.open || preview.login) return
+  statementUploadPreview={ ...payload,revision:preview.revision }
+  const bill=model.bills.find(item=>item.mail===payload.id)
+  const labels={ matched:'已配對',backfilled:'將補登',review:'待核對',ignored:'已略過' }
+  const rows=preview.rows.map(row=>'<div class="statement-row"><span><strong>'+esc(row.title)+'</strong><small>'+esc(row.day)+
+    '</small></span><strong>'+fullMoney(row.kind==='refund'?-row.amount:row.amount,bill.currency)+'</strong>'+
+    '<em class="bill-status">'+labels[row.status]+'</em></div>').join('')
+  dialogContent('預覽帳單對帳','<p>'+esc(name)+'</p>'+kv([
+    ['明細淨額',fullMoney(preview.net,bill.currency)],['應繳與明細差額',fullMoney(preview.difference,bill.currency)]
+  ])+'<div class="statement-table">'+rows+'</div><div class="dialog-actions">'+
+    (payload.origin==='pdf'?actionButton('edit-pdf-rows','返回編輯明細'):actionButton('statement-upload','重新選檔',payload.id))+
+    actionButton('confirm-statement-upload','確認匯入明細',payload.id,true)+'</div>')
+}
+
+function statementPdfForm(id) {
+  dialogContent('從 PDF 擷取明細','<p>請選擇同一期帳單，支援 2 MB、20 頁內且可選取文字的 PDF。</p>'+
+    '<form class="editor" data-form="statement-pdf" data-id="'+esc(id)+'"><label><span>選擇 PDF</span>'+
+    '<input name="pdf" type="file" accept=".pdf,application/pdf" required></label>'+
+    '<div class="dialog-actions">'+actionButton('bill','返回帳單',id)+submitLabel('擷取文字')+'</div></form>')
+}
+
+function editStatementPdfRows() {
+  if (!statementPdfDraft) return
+  const { id,name,text,csv,suggested,skipped }=statementPdfDraft
+  dialogContent('檢查 PDF 明細','<p>'+esc(name)+' · 建議 '+suggested+' 筆，'+skipped+' 行日期開頭的文字待整理。</p>'+
+    '<p>請和原帳單核對每筆交易、退款與幣別。您可編輯 CSV、新增資料列，再預覽對帳。</p>'+
+    '<details'+(!suggested?' open':'')+'><summary>查看擷取的 PDF 文字</summary><pre class="format-example">'+esc(text)+'</pre></details>'+
+    '<form class="editor" data-form="pdf-rows" data-id="'+esc(id)+'"><label><span>明細 CSV</span>'+
+    '<textarea name="csv" rows="9" required>'+esc(csv)+'</textarea></label>'+
+    '<div class="dialog-actions">'+actionButton('statement-pdf','重新選擇 PDF',id)+submitLabel('預覽帳單對帳')+'</div></form>')
+}
+
+async function extractStatementPdfForm(form,file) {
+  if (!file?.size || file.size>2*1024*1024) { notify('請選擇 2 MB 以內的 PDF'); return }
+  const submit=form.querySelector('[type=submit]')
+  submit.disabled=true
+  try {
+    const pdf=await new Promise((resolve,reject)=>{
+      const reader=new FileReader()
+      reader.onload=()=>resolve(reader.result.split(',')[1])
+      reader.onerror=()=>reject(new Error('無法讀取 PDF'))
+      reader.readAsDataURL(file)
+    })
+    const id=form.dataset.id
+    const extracted=await api('/api/statement-pdf/extract',{ id,pdf })
+    if (!form.isConnected || !dialog.open || extracted.login) return
+    statementPdfDraft={ ...extracted,id,name:file.name }
+    editStatementPdfRows()
+  } catch (error) { if (form.isConnected) notify(error.message) }
+  finally { submit.disabled=false }
 }
 
 let restoreSelection
@@ -1954,6 +2000,8 @@ document.addEventListener('click',event=>{
   if (action==='bill') showBill(id)
   if (action==='reset-statement-review') mutate('/api/review',{ type:'statement',choice:'reset',id },'已清除手動核對決定')
   if (action==='statement-upload') statementUploadForm(id)
+  if (action==='statement-pdf') statementPdfForm(id)
+  if (action==='edit-pdf-rows') editStatementPdfRows()
   if (action==='confirm-statement-upload' && statementUploadPreview?.id===id) {
     mutate('/api/statement-csv/commit',statementUploadPreview,'已匯入帳單明細')
   }
@@ -2112,6 +2160,13 @@ document.addEventListener('submit',async event=>{
   if (form.dataset.form==='monthly-close') mutate('/api/monthly-close',{ month,digest:model.monthlyCloses[month]?.digest||'',notes:fields.get('notes') },'已記錄本月結帳')
   if (form.dataset.form==='import-file') await previewImport(fields.get('csv'),form)
   if (form.dataset.form==='statement-upload') await previewStatementUpload(form,fields.get('csv'))
+  if (form.dataset.form==='statement-pdf') await extractStatementPdfForm(form,fields.get('pdf'))
+  if (form.dataset.form==='pdf-rows' && statementPdfDraft?.id===form.dataset.id) {
+    const csv=fields.get('csv')
+    statementPdfDraft.csv=csv
+    try { await showStatementUploadPreview(form,{ id:form.dataset.id,csv,origin:'pdf' },statementPdfDraft.name) }
+    catch (error) { if (form.isConnected) notify(error.message) }
+  }
   if (form.dataset.form==='import-mapping') await previewMapping(fields,form)
   if (form.dataset.form==='import-confirm' && csvPreview) {
     const lines=fields.getAll('line').map(Number)

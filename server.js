@@ -27,11 +27,13 @@ import { appendAudit, auditReason, transactionHistory } from './transaction-audi
 
 import { deploymentSettings } from './deployment.js'
 import { mappedNotificationParser } from './notification-format.js'
+import { canReadStatementPdf, extractStatementPdf, PDF_LIMIT } from './statement-pdf.js'
 
 const env=process.env
 const { mode,port,syncIntervalMs,directory,sources:configured,adapters,config }=await deploymentSettings(env)
 const real=mode==='gmail'
 const push=configurePush(env,real && config.origin.startsWith('https:'))
+const statementPdfEnabled=canReadStatementPdf()
 mkdirSync(directory,{ recursive:true, mode:0o700 })
 const filename = resolve(directory,real ? 'gmail.json' : 'demo.json')
 let state
@@ -336,13 +338,20 @@ function restorePlan(input) {
   return { ...plan,revision:hash(JSON.stringify([baseline,backup])).toString('hex') }
 }
 
-function planStatementUpload(input) {
-  const bill=ledger(state).bills.find(item=>item.mail===input.id)
+function openStatementForUpload(id) {
+  const bill=ledger(state).bills.find(item=>item.mail===id)
   requireInput(bill && (bill.coverage==='total' || bill.detailSource==='upload'),'此帳單已包含郵件明細，請從來源重新同步')
+  return bill
+}
+
+function planStatementUpload(input) {
+  const bill=openStatementForUpload(input.id)
   requireInput(typeof input.csv==='string' && Buffer.byteLength(input.csv)<=256*1024,'請選擇 256 KB 內的 CSV')
+  requireInput(input.origin===undefined || input.origin==='pdf','來源格式無效')
   const { period,card,currency }=bill
   const before=state.messages[bill.mail]
-  const { record }=planIngest(state,{ ...before,statementUpload:{ text:input.csv,period,card,currency } },parserFor(bill.source))
+  const statementUpload={ text:input.csv,period,card,currency,...(input.origin?{ origin:input.origin }:{}) }
+  const { record }=planIngest(state,{ ...before,statementUpload },parserFor(bill.source))
   requireInput(record.status==='ok' && record.parsed.bill?.detailSource==='upload' && !record.parsed.bill.detailIssue,
     record.parsed?.bill?.detailIssue || record.retryError || record.error || 'CSV 無法附加至此帳單')
   const messages={ ...state.messages,[bill.mail]:record }
@@ -889,7 +898,7 @@ function snapshot() {
     schedules:{ rules:schedules.schedules,occurrences:schedules.occurrences },wealth:holdingsView(state), pushKey:push?.publicKey || null, alerts:alertsView(today,view,reports,sources,recurring.subscriptions),
     categoryRules:sortedRules(state.categoryRules), ...recurring, currencies:Object.keys(zones), categories,
     demo:!real, connected:!real || Boolean(state.refresh), autoSync:!real || state.autoSync!==false,
-    gmailNeedsPreview:gmailNeedsPreview(),gmailReauthorize:real && Boolean(state.gmailReauthorize),today
+    gmailNeedsPreview:gmailNeedsPreview(),gmailReauthorize:real && Boolean(state.gmailReauthorize),statementPdfEnabled,today
   }
 }
 
@@ -1015,6 +1024,7 @@ export const server = createServer(async (request,response) => {
       if (request.method !== 'POST') return data(response,{ error:'找不到此功能' },404)
       if (request.headers['sec-fetch-site'] === 'cross-site' || (real && request.headers.origin !== config.origin) || !request.headers['content-type']?.startsWith('application/json')) return data(response,{ error:'要求無效' },403)
       const limit=['/api/restore','/api/restore-preview'].includes(path)?backupLimit:
+        path==='/api/statement-pdf/extract'?Math.ceil(PDF_LIMIT/3)*4+1024:
         path.startsWith('/api/retry/')?16*1024:
         path==='/api/source-settings'?32*1024:
         path.startsWith('/api/import/') || path.startsWith('/api/statement-csv/')?importRequestLimit:path==='/api/source-preview'?512*1024:8192
@@ -1037,6 +1047,11 @@ export const server = createServer(async (request,response) => {
         const matching=matchingSources(state.sources.map(item=>item.id===source.id?rules:item),input.sender,input.subject)
         sample.rule.conflicts=matching.length>1 && matching.some(item=>item.id===source.id)?matching.map(item=>item.id):[]
         return data(response,sample)
+      }
+      if (path==='/api/statement-pdf/extract') {
+        requireInput(statementPdfEnabled,'此部署尚未安裝 PDF 文字擷取工具')
+        const bill=openStatementForUpload(input.id)
+        return data(response,await extractStatementPdf(input.pdf,bill.currency))
       }
       if (path === '/api/statement-csv/preview') return data(response,planStatementUpload(input).preview)
       if (path === '/api/statement-csv/commit') {

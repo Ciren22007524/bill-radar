@@ -30,7 +30,8 @@ export function withStatementDetails(parsed,attachment,today,detailSource='csv')
     requireInput(!attachment.issue,attachment.issue)
     const transactions=csvStatementRows(attachment.text,parsed.bill,today)
     const { detailIssue,...bill }=parsed.bill
-    return { transactions,bill:{ ...bill,count:transactions.length,coverage:'details',detailSource } }
+    return { transactions,bill:{ ...bill,count:transactions.length,coverage:'details',detailSource,
+      ...(detailSource==='upload' && attachment.origin==='pdf'?{ detailOrigin:'pdf' }:{}) } }
   } catch (error) {
     return { ...parsed,bill:{ ...parsed.bill,detailIssue:String(error.message).slice(0,300) } }
   }

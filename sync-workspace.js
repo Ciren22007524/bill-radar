@@ -115,7 +115,7 @@ export function planIngest(state,message,parser,now=new Date()) {
   if (uploaded!==null && bill?.detailIssue && earlier?.coverage==='details' && previous.source===record.source &&
     ['period','card','currency'].every(key=>bill[key]===earlier[key])) {
     record.parsed={ transactions:previous.parsed.transactions,
-      bill:{ ...bill,coverage:'details',count:earlier.count,detailSource:earlier.detailSource } }
+      bill:{ ...bill,coverage:'details',count:earlier.count,detailSource:earlier.detailSource,detailOrigin:earlier.detailOrigin } }
   }
   assignStatementIds(record,previous)
   const unchanged=previous && previous.status===record.status && !previous.retryError &&

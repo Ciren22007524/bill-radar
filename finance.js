@@ -283,6 +283,7 @@ export const validParsed = parsed => object(parsed) && Array.isArray(parsed.tran
     cardPattern.test(parsed.bill.card) && inCurrency(parsed.bill.currency) && validAmount(parsed.bill.amount,true) &&
     validDay(parsed.bill.due) && ['details','total'].includes(parsed.bill.coverage) &&
     (parsed.bill.detailSource===undefined || ['csv','upload'].includes(parsed.bill.detailSource)) && optionalText(parsed.bill.detailIssue) &&
+    (parsed.bill.detailOrigin===undefined || (parsed.bill.detailSource==='upload' && parsed.bill.detailOrigin==='pdf')) &&
     parsed.bill.count === parsed.transactions.length && ((!parsed.bill.start && !parsed.bill.end) ||
     (validDay(parsed.bill.start) && validDay(parsed.bill.end) && parsed.bill.start <= parsed.bill.end))))
 
@@ -380,6 +381,7 @@ function validatesBackup(section,key,value,sourceIds) {
           typeof value.attachment.issue==='string' && value.attachment.issue.length<=300)) &&
       (value.statementUpload===undefined || object(value.statementUpload) &&
         typeof value.statementUpload.text==='string' && Buffer.byteLength(value.statementUpload.text)<=256*1024 &&
+        (value.statementUpload.origin===undefined || value.statementUpload.origin==='pdf') &&
         periodPattern.test(value.statementUpload.period) && cardPattern.test(value.statementUpload.card) && inCurrency(value.statementUpload.currency)) &&
       (value.nextStatementId===undefined || Number.isSafeInteger(value.nextStatementId) && value.nextStatementId>=0 &&
         Array.isArray(value.parsed?.transactions) &&
