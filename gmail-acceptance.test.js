@@ -49,12 +49,20 @@ test('owner can preview, confirm, reconcile and recover Gmail sync through HTTP'
     ['out-of-scope',{ sender:'other@bank.example',subject:'消費通知',received,body:tx('消費','範圍外',100,'x') }]
   ])
   let revoked=false,refreshes=0,attachmentReads=0,searchFailure=false,labelUnavailable=false
+  let revokeFailure=false,revokeRequests=0
   const encode=value=>Buffer.from(value).toString('base64url')
   const originalFetch=globalThis.fetch
   t.mock.method(globalThis,'fetch',async (input,options)=>{
     const url=new URL(input)
     if (url.hostname==='127.0.0.1') return originalFetch(input,options)
     if (url.hostname==='oauth2.googleapis.com') {
+      if (url.pathname==='/revoke') {
+        assert.equal(options.method,'POST')
+        assert.equal(options.body.get('token'),'mock-refresh')
+        revokeRequests++
+        return Response.json({}, { status:revokeFailure?503:200 })
+      }
+      if (options.body.get('code')==='identity-mock') return Response.json({ access_token:'identity-access',scope:'openid email' })
       if (options.body.get('grant_type')==='refresh_token') {
         refreshes++
         if (revoked) return Response.json({ error:'invalid_grant' },{ status:400 })
@@ -104,12 +112,15 @@ test('owner can preview, confirm, reconcile and recover Gmail sync through HTTP'
     assert.equal(response.status,status,JSON.stringify(await response.clone().json()))
     return response.json()
   }
-  async function authorize() {
-    const signin=await fetch(origin+'/auth/google',{ redirect:'manual' })
+  async function authorize(loginOnly=false) {
+    const signin=await fetch(origin+(loginOnly?'/auth/login':'/auth/google'),{ redirect:'manual' })
     const request=new URL(signin.headers.get('location'))
-    assert.match(request.searchParams.get('scope'),/gmail\.readonly/)
+    if (loginOnly) {
+      assert.equal(request.searchParams.get('scope'),'openid email')
+      assert.equal(request.searchParams.has('access_type'),false)
+    } else assert.match(request.searchParams.get('scope'),/gmail\.readonly/)
     const oauth=signin.headers.getSetCookie()[0].split(';')[0]
-    const result=await fetch(origin+'/auth/callback?state='+request.searchParams.get('state')+'&code=mock',{
+    const result=await fetch(origin+'/auth/callback?state='+request.searchParams.get('state')+'&code='+(loginOnly?'identity-mock':'mock'),{
       redirect:'manual',headers:{ Cookie:oauth }
     })
     assert.equal(result.headers.get('location'),'/')
@@ -119,6 +130,10 @@ test('owner can preview, confirm, reconcile and recover Gmail sync through HTTP'
   const disk=async()=>JSON.parse(await readFile(join(directory,'gmail.json'),'utf8'))
   assert.equal((await call('/api/dashboard')).status,401)
   assert.deepEqual(await get('/healthz'),{ status:'ok' })
+  await authorize(true)
+  assert.equal((await dashboard()).connected,false)
+  assert.equal((await disk()).refresh,undefined)
+  await post('/api/sync',{},400)
   await authorize()
   const first=await dashboard()
   assert.equal(first.gmailNeedsPreview,true)
@@ -238,4 +253,24 @@ test('owner can preview, confirm, reconcile and recover Gmail sync through HTTP'
   revoked=false
   await authorize()
   await until(dashboard,view=>!view.gmailReauthorize && view.syncRuns[0]?.status==='completed')
+  await post('/api/gmail-auto-sync',{ enabled:false })
+  await until(dashboard,view=>view.syncRuns[0]?.status!=='running')
+  revokeFailure=true
+  await post('/api/gmail-disconnect',{ confirm:true },502)
+  assert.equal((await dashboard()).connected,true)
+  revokeFailure=false
+  const disconnected=await post('/api/gmail-disconnect',{ confirm:true })
+  assert.equal(disconnected.connected,false)
+  assert.equal(disconnected.autoSync,false)
+  assert.equal(revokeRequests,2)
+  assert.ok(disconnected.transactions.some(item=>item.title==='背景通知'))
+  assert.equal((await disk()).refresh,undefined)
+  await post('/api/logout',{})
+  await authorize(true)
+  assert.equal((await dashboard()).connected,false)
+  await authorize()
+  const reconnected=await dashboard()
+  assert.equal(reconnected.connected,true)
+  assert.equal(reconnected.autoSync,false)
+  assert.equal(reconnected.gmailNeedsPreview,false)
 })

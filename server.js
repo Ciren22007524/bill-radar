@@ -6,7 +6,7 @@ import { resolve, extname } from 'node:path'
 import { categories, ledger, localDate, parse, sortedRules, transactionKinds, zones } from './ledger.js'
 import { InputError, annualCsv, billCalendar, budgetInput, categoryRuleInput, createBackup, exportCsv, mergeBackup, monthlyReports, paymentStatuses, recurringSuggestions, recurringView, requireInput, subscriptionInput, transactionInput } from './finance.js'
 import { seedDemo } from './demo.js'
-import { getProfile, syncSource, token } from './gmail.js'
+import { getProfile, revokeGmail, syncSource, token } from './gmail.js'
 import { configurePush, deviceInput } from './push.js'
 import { csvMappingInput, describeCsv, financeAlerts, installmentInput, installmentsView, previewCsv } from './workspace-finance.js'
 
@@ -70,6 +70,7 @@ for (const run of interrupted) {
 if (real || interrupted.length || recurringMonitorStarted) save()
 
 let pending
+let gmailDisconnecting=false
 function markSyncError(source,error,started) {
   source.error=String(error.message || '無法完成 Gmail 同步').slice(0,300)
   source.attempt=started
@@ -166,6 +167,7 @@ async function executeSync(run,targets,replay) {
 }
 
 function runSync(kind='scheduled',replay) {
+  if (gmailDisconnecting) return Promise.resolve(null)
   if (pending) return pending
   const started=Date.now()
   const targets=state.sources.filter(source=>source.enabled && (!replay?.source || source.id===replay.source))
@@ -205,7 +207,8 @@ setInterval(dailyBackup,60_000).unref()
 const assets = new Set(['/', '/app.js', '/reporting.js', '/styles.css', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png', '/sw.js'])
 const mime = { '.js':'text/javascript', '.css':'text/css', '.svg':'image/svg+xml', '.png':'image/png', '.webmanifest':'application/manifest+json' }
 const hash = value => createHash('sha256').update(value).digest()
-const gmailNeedsPreview=()=>real && state.autoSync===false && !state.gmailSyncSince
+const gmailScope='https://www.googleapis.com/auth/gmail.readonly'
+const gmailNeedsPreview=()=>real && Boolean(state.refresh) && state.autoSync===false && !state.gmailSyncSince
 let trial
 const trialLifetime=20*60_000
 const scanRules=()=>state.sources.map(({ id,enabled,senders,subjects,statementCsvSubjects,gmailLabelId })=>
@@ -226,6 +229,7 @@ function trialView() {
 }
 
 function startTrial(input) {
+  requireInput(!gmailDisconnecting,'正在解除 Gmail 連線')
   requireInput(currentTrial()?.status!=='running','已有 Gmail 試跑進行中')
   if (real) requireInput(state.refresh,'請先連線 Gmail')
   const replay=replayInput(input,state.sources,localDate())
@@ -294,6 +298,7 @@ function startTrial(input) {
 }
 
 function confirmTrial(input) {
+  requireInput(!gmailDisconnecting,'正在解除 Gmail 連線')
   const job=currentTrial()
   requireInput(job && job.id===input.id,'試跑已過期，請重新掃描')
   if (job.status==='confirmed') return
@@ -313,6 +318,15 @@ function confirmTrial(input) {
   persist({ messages,scans,...settings,syncRuns:[run,...(state.syncRuns || [])].slice(0,40) },job.changes.size?'trial':undefined)
   job.status='confirmed'
   job.changes.clear()
+}
+
+async function disconnectGmail() {
+  gmailDisconnecting=true
+  try {
+    if (state.refresh && !state.gmailReauthorize) await revokeGmail(state.refresh)
+    persist({ refresh:undefined,autoSync:false,gmailReauthorize:false })
+    trial=undefined
+  } finally { gmailDisconnecting=false }
 }
 
 function restorePlan(input) {
@@ -889,46 +903,48 @@ export const server = createServer(async (request,response) => {
   const authorized = !real || (state.session?.expiry > Date.now() && cookies.br_session && equal(hash(cookies.br_session).toString('hex'),state.session.value))
   try {
     if (request.method==='GET' && path==='/healthz') return data(response,{ status:'ok' })
-    if (request.method === 'GET' && path === '/auth/google' && real) {
+    if (request.method === 'GET' && ['/auth/google','/auth/login'].includes(path) && real) {
       for (const [key,entry] of oauth) if (entry.expiry < Date.now()) oauth.delete(key)
       const nonce = random()
       const verifier = random()
-      oauth.set(nonce,{ verifier, expiry:Date.now()+600_000 })
+      const loginOnly=path==='/auth/login'
+      oauth.set(nonce,{ verifier,loginOnly,expiry:Date.now()+600_000 })
       response.setHeader('Set-Cookie',cookie('br_oauth',nonce,600))
       const query = new URLSearchParams({
         client_id:config.clientId, redirect_uri:config.origin + '/auth/callback', response_type:'code',
-        scope:'openid email https://www.googleapis.com/auth/gmail.readonly', state:nonce,
-        access_type:'offline', prompt:'consent', login_hint:config.owner,
+        scope:loginOnly?'openid email':'openid email '+gmailScope,state:nonce,login_hint:config.owner,
+        ...(loginOnly?{}:{ access_type:'offline',prompt:'consent' }),
         code_challenge:hash(verifier).toString('base64url'), code_challenge_method:'S256'
       })
       return redirect(response,'https://accounts.google.com/o/oauth2/v2/auth?' + query)
     }
     if (request.method === 'GET' && path === '/auth/callback' && real) {
+      const authFailed=reason=>redirect(response,'/?auth='+reason+(authorized?'#sources':''))
       const nonce = url.searchParams.get('state')
       const entry = oauth.get(nonce)
-      if (!entry || entry.expiry < Date.now() || !equal(nonce,cookies.br_oauth) || !url.searchParams.has('code')) return redirect(response,'/?auth=failed')
+      if (!entry || entry.expiry < Date.now() || !equal(nonce,cookies.br_oauth) || !url.searchParams.has('code')) return authFailed('failed')
       oauth.delete(nonce)
       try {
         const grant = await token(config,{ grant_type:'authorization_code', code:url.searchParams.get('code'), redirect_uri:config.origin + '/auth/callback', code_verifier:entry.verifier })
         const user = await getProfile(grant.access_token)
-        if (!user.email_verified || user.email?.toLowerCase() !== config.owner || (state.owner && state.owner !== user.sub)) return redirect(response,'/?auth=owner')
-        if (!grant.refresh_token && (!state.refresh || state.gmailReauthorize)) return redirect(response,'/?auth=failed#sources')
-        if (grant.scope && !grant.scope.split(/\s+/).includes('https://www.googleapis.com/auth/gmail.readonly')) return redirect(response,'/?auth=failed#sources')
+        if (!user.email_verified || user.email?.toLowerCase() !== config.owner || (state.owner && state.owner !== user.sub)) return authFailed('owner')
         const sid = random()
-        if (!state.refresh) state.autoSync=false
-        state.owner = user.sub
-        state.refresh = grant.refresh_token || state.refresh
-        state.gmailReauthorize=false
-        state.session = { value:hash(sid).toString('hex'), expiry:Date.now()+30*86400_000 }
-        save()
+        const session={ value:hash(sid).toString('hex'),expiry:Date.now()+30*86400_000 }
+        if (entry.loginOnly) persist({ owner:user.sub,session })
+        else {
+          if (gmailDisconnecting || (!grant.refresh_token && (!state.refresh || state.gmailReauthorize)) ||
+            (grant.scope && !grant.scope.split(/\s+/).includes(gmailScope))) return authFailed('failed')
+          persist({ owner:user.sub,session,refresh:grant.refresh_token || state.refresh,gmailReauthorize:false,
+            ...(!state.refresh?{ autoSync:false }:{}) })
+        }
         response.setHeader('Set-Cookie',[cookie('br_session',sid,30*86400),cookie('br_oauth','',0)])
-        if (state.autoSync!==false) Promise.resolve(pending).catch(()=>{}).then(()=>{
-          if (state.autoSync!==false && !state.gmailReauthorize) return runSync('startup')
+        if (!entry.loginOnly && state.autoSync!==false) Promise.resolve(pending).catch(()=>{}).then(()=>{
+          if (state.refresh && state.autoSync!==false && !state.gmailReauthorize) return runSync('startup')
         }).catch(error => console.error('Login sync failed:',error.message))
         return redirect(response,authorized?'/#sources':'/')
       } catch (error) {
         console.error('OAuth failed:',error.message)
-        return redirect(response,'/?auth=failed')
+        return authFailed('failed')
       }
     }
     if (path.startsWith('/api/')) {
@@ -1040,7 +1056,7 @@ export const server = createServer(async (request,response) => {
         return data(response,snapshot())
       }
       if (path === '/api/sync-replay') {
-        if (pending) return data(response,{ error:'另一個同步正在進行，請稍後再重跑' },409)
+        if (pending || gmailDisconnecting) return data(response,{ error:'同步或連線設定正在處理，請稍後再重跑' },409)
         const replay=replayInput(input,state.sources,localDate())
         if (real) requireInput(state.refresh && !gmailNeedsPreview(),'請先完成 Gmail 試跑及確認匯入')
         runSync('replay',replay).catch(error=>console.error('Replay failed:',error.message))
@@ -1052,8 +1068,18 @@ export const server = createServer(async (request,response) => {
         return data(response,snapshot())
       }
       if (path === '/api/gmail-auto-sync') {
+        requireInput(!gmailDisconnecting,'正在解除 Gmail 連線')
         requireInput(real && state.refresh && !gmailNeedsPreview() && typeof input.enabled==='boolean','請先完成 Gmail 試跑及確認匯入')
         persist({ autoSync:input.enabled })
+        return data(response,snapshot())
+      }
+      if (path === '/api/gmail-disconnect') {
+        requireInput(real && input.confirm===true,'請確認解除 Gmail 連線')
+        if (pending || gmailDisconnecting || currentTrial()?.status==='running') {
+          return data(response,{ error:'請等目前的 Gmail 作業完成，再解除連線' },409)
+        }
+        try { await disconnectGmail() }
+        catch { return data(response,{ error:'暫時無法完成解除連線，請稍後重試' },502) }
         return data(response,snapshot())
       }
       if (path === '/api/backups') {
@@ -1129,6 +1155,7 @@ export const server = createServer(async (request,response) => {
         if (pending) return data(response,{ error:'請等目前同步完成，再更新來源規則' },409)
         saveSourceSettings(input)
       } else if (path === '/api/sync') {
+        requireInput(!real || (state.refresh && !gmailDisconnecting),'請先連線 Gmail')
         requireInput(!gmailNeedsPreview(),'請先完成 Gmail 試跑及確認匯入')
         requireInput(state.sources.some(item=>item.enabled),'請先啟用至少一個同步來源')
         await runSync('manual')
