@@ -18,7 +18,8 @@ test('daily backups use Taipei dates, retain recent versions and keep credential
   const content=JSON.parse(backups.read(first))
   assert.equal(content.refresh,undefined)
   assert.equal(content.session,undefined)
-  assert.equal(statSync(join(directory,'backups','gmail',first+'.json')).mode & 0o777,0o600)
+  // Windows 沒有 POSIX 權限位元，無法驗證 0600
+  if (process.platform !== 'win32') assert.equal(statSync(join(directory,'backups','gmail',first+'.json')).mode & 0o777,0o600)
   for (let day=1;day<=15;day++) {
     const now=new Date(Date.UTC(2026,1,day))
     backups.save(state,'daily',now)
