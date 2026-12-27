@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { createServer } from 'node:http'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { resolve, extname } from 'node:path'
 import { categories, ledger, localDate, parse, sortedRules, transactionKinds, zones } from './ledger.js'
 import { InputError, annualCsv, billCalendar, budgetInput, categoryRuleInput, createBackup, exportCsv, mergeBackup, monthlyReports, paymentStatuses, recurringSuggestions, recurringView, requireInput, subscriptionInput, transactionInput } from './finance.js'
@@ -22,6 +22,7 @@ import { scheduleInput, scheduledCashflow } from './cash-schedules.js'
 import { sourceMatch } from './source-config.js'
 import { ingestMessage, mailIssue, planIngest, planLocalRetry, replayInput, samplePreview, sourceDefaults, sourceInput, sourceStats, syncInterval } from './sync-workspace.js'
 import { localBackups, sourceCoverage } from './recovery.js'
+import { replaceFile } from './replace-file.js'
 import { addScan, scanCoverage } from './sync-coverage.js'
 import { appendAudit, auditReason, transactionHistory } from './transaction-audit.js'
 
@@ -58,7 +59,7 @@ function configuredSources(settings=state.sourceSettings) {
 state.sources=configuredSources()
 const save = (record=state) => {
   writeFileSync(filename + '.tmp',JSON.stringify(record),{ mode:0o600 })
-  renameSync(filename + '.tmp',filename)
+  replaceFile(filename + '.tmp',filename)
 }
 if (!real && state.demoRevision !== 3) { seedDemo(state); save() }
 const recurringMonitorStarted=!state.recurringMonitorSince
@@ -184,8 +185,13 @@ function runSync(kind='scheduled',replay) {
     })
   if (!targets.length) return Promise.resolve(null)
   const run={ id:randomUUID(),kind,started:new Date(started).toISOString(),status:'running',sources:targets.map(target=>target.stats) }
+  const previousRuns=state.syncRuns
   state.syncRuns=[run,...(state.syncRuns || [])].slice(0,40)
-  save()
+  try { save() }
+  catch (error) {
+    state.syncRuns=previousRuns
+    return Promise.reject(error)
+  }
   pending=Promise.resolve().then(()=>executeSync(run,targets,replay)).finally(()=>{ pending=null })
   return pending
 }
