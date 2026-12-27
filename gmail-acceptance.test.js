@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -127,7 +128,8 @@ test('owner can preview, confirm, reconcile and recover Gmail sync through HTTP'
     session=result.headers.getSetCookie()[0].split(';')[0]
   }
   const dashboard=()=>get('/api/dashboard')
-  const disk=async()=>JSON.parse(await readFile(join(directory,'gmail.json'),'utf8'))
+  // 同步讀取：非同步讀到一半時檔案仍開著，Windows 會拒絕同行程的伺服器取代它
+  const disk=async()=>JSON.parse(readFileSync(join(directory,'gmail.json'),'utf8'))
   assert.equal((await call('/api/dashboard')).status,401)
   assert.deepEqual(await get('/healthz'),{ status:'ok' })
   await authorize(true)
