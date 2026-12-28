@@ -1,7 +1,8 @@
 FROM node:22-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production PORT=3000 BILL_RADAR_DATA_DIR=/app/data
-RUN apt-get update && apt-get install -y --no-install-recommends poppler-utils poppler-data && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    poppler-utils poppler-data tesseract-ocr tesseract-ocr-chi-tra && rm -rf /var/lib/apt/lists/*
 
 COPY --chown=node:node package.json package-lock.json ./
 RUN --mount=type=secret,id=proxy_ca \

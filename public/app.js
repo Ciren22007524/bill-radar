@@ -1777,16 +1777,21 @@ async function showStatementUploadPreview(form,payload,name) {
 }
 
 function statementPdfForm(id) {
-  dialogContent('從 PDF 擷取明細','<p>請選擇同一期帳單，支援 2 MB、20 頁內且可選取文字的 PDF。</p>'+
+  dialogContent('從 PDF 擷取明細','<p>請選擇同一期未加密帳單。每份 PDF 最多 2 MB、20 頁。'+
+    (model.statementOcrEnabled?'每次最多辨識 5 頁掃描影像。':'請選擇可選取文字的 PDF。')+'</p>'+
     '<form class="editor" data-form="statement-pdf" data-id="'+esc(id)+'"><label><span>選擇 PDF</span>'+
     '<input name="pdf" type="file" accept=".pdf,application/pdf" required></label>'+
+    (model.statementOcrEnabled?'<label class="editor-check"><input name="forceOcr" type="checkbox">'+
+      '<span>整份使用影像辨識（適用於能選取頁首文字的掃描檔）</span></label>':'')+
     '<div class="dialog-actions">'+actionButton('bill','返回帳單',id)+submitLabel('擷取文字')+'</div></form>')
 }
 
 function editStatementPdfRows() {
   if (!statementPdfDraft) return
-  const { id,name,text,csv,suggested,skipped }=statementPdfDraft
+  const { id,name,text,csv,suggested,skipped,ocrPages,unreadPages }=statementPdfDraft
   dialogContent('檢查 PDF 明細','<p>'+esc(name)+' · 建議 '+suggested+' 筆，'+skipped+' 行日期開頭的文字待整理。</p>'+
+    (ocrPages?'<p>已對 '+ocrPages+' 頁進行影像辨識。請逐筆比對原帳單的日期、金額和幣別。</p>':'')+
+    (unreadPages?'<p class="issue-message">有 '+unreadPages+' 頁沒有讀到文字，請檢查是否需要手動補入。</p>':'')+
     '<p>請和原帳單核對每筆交易的類型與幣別。可編輯 CSV、新增資料列，再預覽對帳。</p>'+
     '<details'+(!suggested?' open':'')+'><summary>查看擷取的 PDF 文字</summary><pre class="format-example">'+esc(text)+'</pre></details>'+
     '<form class="editor" data-form="pdf-rows" data-id="'+esc(id)+'"><label><span>明細 CSV</span>'+
@@ -1794,10 +1799,12 @@ function editStatementPdfRows() {
     '<div class="dialog-actions">'+actionButton('statement-pdf','重新選擇 PDF',id)+submitLabel('預覽帳單對帳')+'</div></form>')
 }
 
-async function extractStatementPdfForm(form,file) {
+async function extractStatementPdfForm(form,file,forceOcr) {
   if (!file?.size || file.size>2*1024*1024) { notify('請選擇 2 MB 以內的 PDF'); return }
   const submit=form.querySelector('[type=submit]')
   submit.disabled=true
+  submit.textContent='擷取中…'
+  form.setAttribute('aria-busy','true')
   try {
     const pdf=await new Promise((resolve,reject)=>{
       const reader=new FileReader()
@@ -1806,12 +1813,16 @@ async function extractStatementPdfForm(form,file) {
       reader.readAsDataURL(file)
     })
     const id=form.dataset.id
-    const extracted=await api('/api/statement-pdf/extract',{ id,pdf })
+    const extracted=await api('/api/statement-pdf/extract',{ id,pdf,forceOcr })
     if (!form.isConnected || !dialog.open || extracted.login) return
     statementPdfDraft={ ...extracted,id,name:file.name }
     editStatementPdfRows()
   } catch (error) { if (form.isConnected) notify(error.message) }
-  finally { submit.disabled=false }
+  finally {
+    submit.disabled=false
+    submit.textContent='擷取文字'
+    form.removeAttribute('aria-busy')
+  }
 }
 
 let restoreSelection
@@ -2160,7 +2171,7 @@ document.addEventListener('submit',async event=>{
   if (form.dataset.form==='monthly-close') mutate('/api/monthly-close',{ month,digest:model.monthlyCloses[month]?.digest||'',notes:fields.get('notes') },'已記錄本月結帳')
   if (form.dataset.form==='import-file') await previewImport(fields.get('csv'),form)
   if (form.dataset.form==='statement-upload') await previewStatementUpload(form,fields.get('csv'))
-  if (form.dataset.form==='statement-pdf') await extractStatementPdfForm(form,fields.get('pdf'))
+  if (form.dataset.form==='statement-pdf') await extractStatementPdfForm(form,fields.get('pdf'),fields.has('forceOcr'))
   if (form.dataset.form==='pdf-rows' && statementPdfDraft?.id===form.dataset.id) {
     const csv=fields.get('csv')
     statementPdfDraft.csv=csv

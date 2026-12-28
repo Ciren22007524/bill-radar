@@ -28,13 +28,14 @@ import { appendAudit, auditReason, transactionHistory } from './transaction-audi
 
 import { deploymentSettings } from './deployment.js'
 import { mappedNotificationParser } from './notification-format.js'
-import { canReadStatementPdf, extractStatementPdf, PDF_LIMIT } from './statement-pdf.js'
+import { canReadStatementPdf, extractStatementPdf, PDF_LIMIT, statementOcrLanguages } from './statement-pdf.js'
 
 const env=process.env
 const { mode,port,syncIntervalMs,directory,sources:configured,adapters,config }=await deploymentSettings(env)
 const real=mode==='gmail'
 const push=configurePush(env,real && config.origin.startsWith('https:'))
 const statementPdfEnabled=canReadStatementPdf()
+const ocrLanguages=statementPdfEnabled?statementOcrLanguages():null
 mkdirSync(directory,{ recursive:true, mode:0o700 })
 const filename = resolve(directory,real ? 'gmail.json' : 'demo.json')
 let state
@@ -904,7 +905,8 @@ function snapshot() {
     schedules:{ rules:schedules.schedules,occurrences:schedules.occurrences },wealth:holdingsView(state), pushKey:push?.publicKey || null, alerts:alertsView(today,view,reports,sources,recurring.subscriptions),
     categoryRules:sortedRules(state.categoryRules), ...recurring, currencies:Object.keys(zones), categories,
     demo:!real, connected:!real || Boolean(state.refresh), autoSync:!real || state.autoSync!==false,
-    gmailNeedsPreview:gmailNeedsPreview(),gmailReauthorize:real && Boolean(state.gmailReauthorize),statementPdfEnabled,today
+    gmailNeedsPreview:gmailNeedsPreview(),gmailReauthorize:real && Boolean(state.gmailReauthorize),statementPdfEnabled,
+    statementOcrEnabled:Boolean(ocrLanguages),today
   }
 }
 
@@ -1056,8 +1058,9 @@ export const server = createServer(async (request,response) => {
       }
       if (path==='/api/statement-pdf/extract') {
         requireInput(statementPdfEnabled,'此部署尚未安裝 PDF 文字擷取工具')
+        requireInput(input.forceOcr===undefined || typeof input.forceOcr==='boolean','PDF 擷取方式無效')
         const bill=openStatementForUpload(input.id)
-        return data(response,await extractStatementPdf(input.pdf,bill.currency))
+        return data(response,await extractStatementPdf(input.pdf,bill.currency,{ languages:ocrLanguages,forceOcr:input.forceOcr }))
       }
       if (path === '/api/statement-csv/preview') return data(response,planStatementUpload(input).preview)
       if (path === '/api/statement-csv/commit') {
